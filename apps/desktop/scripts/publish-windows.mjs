@@ -1,5 +1,11 @@
 import { spawnSync } from 'node:child_process';
-import { readdirSync, readFileSync, writeFileSync } from 'node:fs';
+import {
+  copyFileSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  writeFileSync,
+} from 'node:fs';
 import { fileURLToPath, URL } from 'node:url';
 
 const [mode, target] = process.argv.slice(2);
@@ -13,6 +19,13 @@ const repo = process.env.GITHUB_REPOSITORY;
 const sha = process.env.GITHUB_SHA;
 const dev = mode === 'dev';
 const tag = dev ? 'dev' : `v${version}`;
+const manifestName = 'latest.json';
+const stagedManifestName = 'latest.next.json';
+const backupManifestName = 'latest.previous.json';
+
+if (!dev && !bundle.createUpdaterArtifacts) {
+  throw new Error('Stable releases require signed updater artifacts.');
+}
 
 function gh(args, { allowMissing = false } = {}) {
   const result = spawnSync('gh', args, { encoding: 'utf8' });
@@ -26,6 +39,64 @@ function gh(args, { allowMissing = false } = {}) {
 
 function assetPath(name) {
   return fileURLToPath(new URL(name, artifacts));
+}
+
+function listAssets(releaseId) {
+  return JSON.parse(
+    gh([
+      'api',
+      '--paginate',
+      '--slurp',
+      `repos/${repo}/releases/${releaseId}/assets`,
+    ]),
+  ).flat();
+}
+
+function renameAsset(asset, name) {
+  gh([
+    'api',
+    '--method',
+    'PATCH',
+    `repos/${repo}/releases/assets/${asset.id}`,
+    '-f',
+    `name=${name}`,
+  ]);
+}
+
+function deleteAsset(asset) {
+  gh([
+    'api',
+    '--method',
+    'DELETE',
+    `repos/${repo}/releases/assets/${asset.id}`,
+  ]);
+}
+
+function publishManifest(releaseId, current, backup) {
+  const staged = listAssets(releaseId).find(
+    ({ name, state }) => name === stagedManifestName && state === 'uploaded',
+  );
+  if (!staged) throw new Error('The staged updater manifest is missing.');
+
+  if (backup) deleteAsset(backup);
+  if (current) renameAsset(current, backupManifestName);
+  try {
+    renameAsset(staged, manifestName);
+  } catch (error) {
+    if (current) {
+      try {
+        renameAsset(current, manifestName);
+      } catch (restoreError) {
+        throw new AggregateError(
+          [error, restoreError],
+          'The updater manifest could not be published or restored.',
+          { cause: restoreError },
+        );
+      }
+    }
+    throw error;
+  }
+  if (current) deleteAsset(current);
 }
 
 if (dev) {
@@ -49,14 +120,28 @@ if (installers.length !== 1) {
   throw new Error('Expected exactly one NSIS setup executable.');
 }
 const [installer] = installers;
-const assets = [assetPath(installer)];
+const uploadDir = new URL('upload/', artifacts);
+mkdirSync(uploadDir, { recursive: true });
+
+function uploadPath(name) {
+  return fileURLToPath(new URL(name, uploadDir));
+}
+
+const releaseInstaller = dev
+  ? installer.replace(
+      /-setup\.exe$/,
+      `-r${process.env.GITHUB_RUN_ATTEMPT ?? '1'}-setup.exe`,
+    )
+  : installer;
+const assets = [uploadPath(releaseInstaller)];
+copyFileSync(assetPath(installer), assets[0]);
 let manifest;
 if (bundle.createUpdaterArtifacts) {
   const signatureFile = `${installer}.sig`;
   const signature = readFileSync(assetPath(signatureFile), 'utf8').trim();
   if (!signature) throw new Error('The updater signature file is empty.');
 
-  manifest = assetPath('latest.json');
+  manifest = uploadPath(manifestName);
   writeFileSync(
     manifest,
     JSON.stringify(
@@ -66,7 +151,7 @@ if (bundle.createUpdaterArtifacts) {
         platforms: {
           'windows-x86_64': {
             signature,
-            url: `https://github.com/${repo}/releases/download/${tag}/${encodeURIComponent(installer)}`,
+            url: `https://github.com/${repo}/releases/download/${tag}/${encodeURIComponent(releaseInstaller)}`,
           },
         },
       },
@@ -74,7 +159,9 @@ if (bundle.createUpdaterArtifacts) {
       2,
     ),
   );
-  assets.push(assetPath(signatureFile));
+  const releaseSignature = uploadPath(`${releaseInstaller}.sig`);
+  copyFileSync(assetPath(signatureFile), releaseSignature);
+  assets.push(releaseSignature);
 }
 
 const title = dev ? `Haru.GG Dev ${version}` : `Haru.GG ${version}`;
@@ -113,26 +200,23 @@ if (dev) {
   });
   if (release !== null) {
     const { id } = JSON.parse(release);
-    const oldAssets = JSON.parse(
-      gh([
-        'api',
-        '--paginate',
-        '--slurp',
-        `repos/${repo}/releases/${id}/assets`,
-      ]),
-    ).flat();
-    oldAssets.sort(
-      (a, b) =>
-        Number(b.name === 'latest.json') - Number(a.name === 'latest.json'),
-    );
-    for (const { id: assetId } of oldAssets) {
-      gh([
-        'api',
-        '--method',
-        'DELETE',
-        `repos/${repo}/releases/assets/${assetId}`,
-      ]);
+    const oldAssets = listAssets(id);
+    let current = oldAssets.find(({ name }) => name === manifestName);
+    let backup = oldAssets.find(({ name }) => name === backupManifestName);
+    if (!current && backup) {
+      renameAsset(backup, manifestName);
+      current = backup;
+      backup = undefined;
     }
+
+    gh(['release', 'upload', tag, ...assets]);
+    if (manifest) {
+      const stagedManifest = uploadPath(stagedManifestName);
+      copyFileSync(manifest, stagedManifest);
+      gh(['release', 'upload', tag, stagedManifest, '--clobber']);
+      publishManifest(id, current, backup);
+    }
+
     gh([
       'release',
       'edit',
@@ -144,8 +228,19 @@ if (dev) {
       '--prerelease',
       '--latest=false',
     ]);
-    gh(['release', 'upload', tag, ...assets]);
-    if (manifest) gh(['release', 'upload', tag, manifest]);
+    const oldNames = new Set(oldAssets.map(({ name }) => name));
+    const installerPrefix = installer.split(`_${version}_`)[0];
+    for (const asset of oldAssets) {
+      const isInstaller = asset.name.endsWith('-setup.exe');
+      const isSignature = asset.name.endsWith('-setup.exe.sig');
+      if (
+        asset.name.startsWith(`${installerPrefix}_`) &&
+        ((manifest && (isInstaller || isSignature)) ||
+          (isInstaller && !oldNames.has(`${asset.name}.sig`)))
+      ) {
+        deleteAsset(asset);
+      }
+    }
     process.exit(0);
   }
 }

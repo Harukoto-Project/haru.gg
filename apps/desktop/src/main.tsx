@@ -122,7 +122,7 @@ function App() {
     setStatus('installing');
     try {
       await installUpdate(setProgress);
-      setStatus('ready');
+      if (!settings?.installerExitsApp) setStatus('ready');
     } catch (cause) {
       showError(cause);
     }
@@ -162,7 +162,11 @@ function App() {
           </select>
         </div>
         <div className="status" role="status">
-          <p>{messages[status]}</p>
+          <p>
+            {status === 'installing' && settings?.installerExitsApp
+              ? 'ダウンロード後にインストーラを起動し、Haru.GG を終了します。'
+              : messages[status]}
+          </p>
           {available && status !== 'ready' && (
             <span className="version">v{available}</span>
           )}

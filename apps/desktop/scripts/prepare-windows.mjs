@@ -30,6 +30,9 @@ if (target !== 'x86_64-pc-windows-msvc') {
 
 const signing = Boolean(process.env.TAURI_SIGNING_PRIVATE_KEY?.trim());
 const pubkey = process.env.TAURI_UPDATER_PUBKEY?.trim() ?? '';
+if (mode === 'stable' && !signing) {
+  throw new Error('TAURI_SIGNING_PRIVATE_KEY is required for stable releases.');
+}
 if (signing && !pubkey) {
   throw new Error('TAURI_UPDATER_PUBKEY is required when signing updates.');
 }

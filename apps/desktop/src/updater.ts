@@ -5,6 +5,7 @@ export type UpdateChannel = 'dev' | 'stable';
 export interface UpdateSettings {
   channel: UpdateChannel;
   enabled: boolean;
+  installerExitsApp: boolean;
 }
 
 export interface DownloadProgress {

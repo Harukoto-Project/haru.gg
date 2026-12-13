@@ -1,5 +1,6 @@
 use std::time::{Duration, Instant};
 
+use semver::Version;
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, State, async_runtime::Mutex, ipc::Channel};
 use tauri_plugin_store::StoreExt;
@@ -7,8 +8,14 @@ use tauri_plugin_updater::{Update, UpdaterExt};
 
 const SETTINGS_FILE: &str = "settings.json";
 const CHANNEL_KEY: &str = "updateChannel";
+const DEV_ENDPOINT: &str =
+    "https://github.com/Harukoto-Project/haru.gg/releases/download/dev/latest.json";
+const DEV_STAGED_ENDPOINT: &str =
+    "https://github.com/Harukoto-Project/haru.gg/releases/download/dev/latest.next.json";
+const STABLE_ENDPOINT: &str =
+    "https://github.com/Harukoto-Project/haru.gg/releases/latest/download/latest.json";
 
-#[derive(Clone, Copy, Default, Serialize, Deserialize)]
+#[derive(Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum UpdateChannel {
     #[default]
@@ -17,6 +24,25 @@ pub enum UpdateChannel {
 }
 
 impl UpdateChannel {
+    fn from_version(version: &Version) -> Self {
+        match version.pre.as_str().split('.').next() {
+            Some("dev") => Self::Dev,
+            _ => Self::Stable,
+        }
+    }
+
+    fn accepts(self, current: &Version, offered: &Version) -> bool {
+        if Self::from_version(offered) != self {
+            return false;
+        }
+
+        if Self::from_version(current) != self {
+            return true;
+        }
+
+        offered.cmp_precedence(current).is_gt()
+    }
+
     fn as_str(self) -> &'static str {
         match self {
             Self::Dev => "dev",
@@ -24,14 +50,10 @@ impl UpdateChannel {
         }
     }
 
-    fn endpoint(self) -> &'static str {
+    fn endpoints(self) -> &'static [&'static str] {
         match self {
-            Self::Dev => {
-                "https://github.com/Harukoto-Project/haru.gg/releases/download/dev/latest.json"
-            }
-            Self::Stable => {
-                "https://github.com/Harukoto-Project/haru.gg/releases/latest/download/latest.json"
-            }
+            Self::Dev => &[DEV_ENDPOINT, DEV_STAGED_ENDPOINT, DEV_ENDPOINT],
+            Self::Stable => &[STABLE_ENDPOINT],
         }
     }
 }
@@ -46,9 +68,11 @@ struct UpdateSession {
 }
 
 #[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct UpdateSettings {
     channel: UpdateChannel,
     enabled: bool,
+    installer_exits_app: bool,
 }
 
 #[derive(Clone, Copy, Serialize)]
@@ -91,6 +115,7 @@ pub fn update_settings(app: AppHandle) -> Result<UpdateSettings, String> {
     Ok(UpdateSettings {
         channel: read_channel(&app)?,
         enabled: signed_updates_enabled(&app),
+        installer_exits_app: cfg!(windows),
     })
 }
 
@@ -139,13 +164,17 @@ pub async fn check_update(
         return Err("このビルドでは自動更新を利用できません。".into());
     }
 
-    let endpoint = read_channel(&app)?
-        .endpoint()
-        .parse::<tauri::Url>()
+    let channel = read_channel(&app)?;
+    let endpoints = channel
+        .endpoints()
+        .iter()
+        .map(|endpoint| endpoint.parse::<tauri::Url>())
+        .collect::<Result<Vec<_>, _>>()
         .map_err(|error| error.to_string())?;
     let updater = app
         .updater_builder()
-        .endpoints(vec![endpoint])
+        .version_comparator(move |current, release| channel.accepts(&current, &release.version))
+        .endpoints(endpoints)
         .and_then(|builder| builder.timeout(Duration::from_secs(15)).build())
         .map_err(|error| error.to_string())?;
     session.pending = updater
@@ -196,4 +225,31 @@ pub async fn install_update(
     session.pending = None;
     session.installed = true;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn accepts_channel_transitions_and_only_newer_same_channel_versions() {
+        use UpdateChannel::{Dev, Stable};
+
+        for (channel, current, offered, expected) in [
+            (Dev, "0.1.0", "0.1.0-dev.3", true),
+            (Stable, "0.1.1-dev.3", "0.1.0", true),
+            (Stable, "0.1.0", "0.1.0", false),
+            (Stable, "0.1.1", "0.1.0", false),
+            (Stable, "0.1.0", "0.1.1", true),
+            (Dev, "0.1.0-dev.9", "0.1.0-dev.10", true),
+            (Dev, "0.1.0-dev.10", "0.1.0-dev.9", false),
+            (Dev, "0.1.0-dev.10", "0.1.0-dev.10", false),
+            (Dev, "0.1.0-dev.10", "0.1.1", false),
+            (Stable, "0.1.0", "0.1.1-dev.1", false),
+        ] {
+            let current = Version::parse(current).unwrap();
+            let offered = Version::parse(offered).unwrap();
+            assert_eq!(channel.accepts(&current, &offered), expected);
+        }
+    }
 }
