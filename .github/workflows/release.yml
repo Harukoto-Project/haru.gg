@@ -1,0 +1,62 @@
+name: Windows release
+
+on:
+  push:
+    tags: ['v*']
+  workflow_call:
+    inputs:
+      channel:
+        type: string
+        required: true
+    secrets:
+      TAURI_SIGNING_PRIVATE_KEY:
+        required: false
+      TAURI_SIGNING_PRIVATE_KEY_PASSWORD:
+        required: false
+
+permissions:
+  contents: write
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    env:
+      RELEASE_CHANNEL: ${{ inputs.channel || 'stable' }}
+      HARU_RELEASE_TARGET: x86_64-pc-windows-msvc
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Install Rust
+        run: rustup toolchain install stable --profile minimal --target $env:HARU_RELEASE_TARGET
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: windows-release
+      - uses: pnpm/action-setup@v4
+        with:
+          package_json_file: apps/desktop/package.json
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '24'
+          cache: pnpm
+          cache-dependency-path: apps/desktop/pnpm-lock.yaml
+      - run: pnpm install --frozen-lockfile
+        working-directory: apps/desktop
+      - name: Build overlay
+        run: cargo +stable build --locked --release --package haru-gg-overlay --target $env:HARU_RELEASE_TARGET
+      - name: Build desktop installer
+        working-directory: apps/desktop
+        env:
+          RUSTUP_TOOLCHAIN: stable
+          TAURI_UPDATER_PUBKEY: ${{ vars.TAURI_UPDATER_PUBKEY }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: |
+          node scripts/prepare-windows.mjs $env:RELEASE_CHANNEL $env:HARU_RELEASE_TARGET
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          pnpm tauri build --ci --bundles nsis --target $env:HARU_RELEASE_TARGET --config src-tauri/tauri.ci.conf.json -- --locked
+      - name: Publish release
+        working-directory: apps/desktop
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node scripts/publish-windows.mjs $env:RELEASE_CHANNEL $env:HARU_RELEASE_TARGET
