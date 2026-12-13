@@ -1,22 +1,36 @@
 use std::{path::PathBuf, time::Duration};
 
 use serde::{Deserialize, Serialize};
-use tokio::{sync::watch, time};
+use tokio::{
+    sync::watch,
+    time::{self, Instant},
+};
 
 use crate::{
     ChampSelect, Client, ConnectionInfo,
     client::READY_CHECK,
-    discovery::discover,
+    discovery::{self, Endpoint},
     wamp::{self, Socket},
 };
 
 const POLL_INTERVAL: Duration = Duration::from_secs(2);
+const PHASE_FAILURE_LIMIT: u8 = 3;
+const ACCEPT_ATTEMPT_LIMIT: u8 = 3;
+const ACCEPT_RETRY_DELAY: Duration = Duration::from_secs(1);
 
 #[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct LcuSettings {
     pub auto_accept: bool,
     pub lockfile_path: Option<PathBuf>,
+}
+
+impl LcuSettings {
+    pub fn has_valid_lockfile_path(&self) -> bool {
+        self.lockfile_path
+            .as_deref()
+            .is_none_or(discovery::is_lockfile_path)
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize)]
@@ -37,9 +51,10 @@ pub struct LcuSnapshot {
 }
 
 struct Session {
-    info: ConnectionInfo,
+    endpoint: Endpoint,
     client: Client,
     socket: Option<Socket>,
+    phase_failures: u8,
 }
 
 #[derive(Default)]
@@ -103,8 +118,23 @@ impl Runner {
             self.session = None;
             publish(snapshots, LcuSnapshot::default());
         }
-        if path_changed || matches!(wake, Wake::Poll) || self.session.is_none() {
-            self.discover(settings, snapshots).await;
+        if self.session.is_none() {
+            if let Some(endpoint) = discovery::discover(settings.lockfile_path.as_deref()).await {
+                self.connect(endpoint, snapshots);
+            }
+        } else if matches!(wake, Wake::Poll)
+            && let Some(session) = &self.session
+            && let Some(path) = &session.endpoint.lockfile
+            && let Some(info) = discovery::read_lockfile(path).await
+            && !same_endpoint(&session.endpoint.info, &info)
+        {
+            self.connect(
+                Endpoint {
+                    info,
+                    lockfile: Some(path.clone()),
+                },
+                snapshots,
+            );
         }
 
         let Some(session) = &mut self.session else {
@@ -122,16 +152,33 @@ impl Runner {
                 },
             );
         }
-        let Ok(phase) = session.client.gameflow_phase().await else {
-            session.socket = None;
-            publish(snapshots, LcuSnapshot::default());
-            return;
+        let phase = match session.client.gameflow_phase().await {
+            Ok(phase) => {
+                session.phase_failures = 0;
+                phase
+            }
+            Err(error) => {
+                session.phase_failures += 1;
+                log::warn!(
+                    "LCU gameflow request failed ({}/{PHASE_FAILURE_LIMIT}): {}",
+                    session.phase_failures,
+                    error.diagnostic()
+                );
+                if session.phase_failures >= PHASE_FAILURE_LIMIT {
+                    self.session = None;
+                    publish(snapshots, LcuSnapshot::default());
+                }
+                return;
+            }
         };
 
         let champ_select = if phase == "ChampSelect" {
             match session.client.champ_select().await {
                 Ok(draft) => draft,
-                Err(_) => snapshots.borrow().champ_select.clone(),
+                Err(error) => {
+                    log::warn!("LCU champion select request failed: {}", error.diagnostic());
+                    snapshots.borrow().champ_select.clone()
+                }
             }
         } else {
             None
@@ -148,10 +195,24 @@ impl Runner {
         );
 
         if in_ready_check {
-            if let Ok(check) = session.client.get(READY_CHECK).await
-                && self.ready.should_accept(&check, settings.auto_accept)
-            {
-                let _ = session.client.accept_ready_check().await;
+            match session.client.get(READY_CHECK).await {
+                Ok(check) => {
+                    if let Some(attempt) =
+                        self.ready
+                            .start_attempt(&check, settings.auto_accept, Instant::now())
+                    {
+                        match session.client.accept_ready_check().await {
+                            Ok(()) => attempt.succeed(),
+                            Err(error) => {
+                                log::warn!(
+                                    "LCU ready check acceptance failed: {}",
+                                    error.diagnostic()
+                                );
+                            }
+                        }
+                    }
+                }
+                Err(error) => log::warn!("LCU ready check request failed: {}", error.diagnostic()),
             }
         } else {
             self.ready = ReadyCheckGuard::default();
@@ -162,20 +223,24 @@ impl Runner {
         }
     }
 
-    async fn discover(&mut self, settings: &LcuSettings, snapshots: &watch::Sender<LcuSnapshot>) {
-        let Some(info) = discover(settings.lockfile_path.as_deref()).await else {
-            self.session = None;
-            publish(snapshots, LcuSnapshot::default());
-            return;
-        };
-        if self
-            .session
-            .as_ref()
-            .is_some_and(|session| same_endpoint(&session.info, &info))
-        {
-            return;
-        }
+    fn connect(&mut self, endpoint: Endpoint, snapshots: &watch::Sender<LcuSnapshot>) {
         self.session = None;
+        let client = match Client::new(&endpoint.info) {
+            Ok(client) => client,
+            Err(error) => {
+                log::warn!("LCU client initialization failed: {}", error.diagnostic());
+                publish(snapshots, LcuSnapshot::default());
+                return;
+            }
+        };
+        if !self
+            .ready_endpoint
+            .as_ref()
+            .is_some_and(|previous| same_endpoint(previous, &endpoint.info))
+        {
+            self.ready = ReadyCheckGuard::default();
+            self.ready_endpoint = Some(endpoint.info.clone());
+        }
         publish(
             snapshots,
             LcuSnapshot {
@@ -183,22 +248,11 @@ impl Runner {
                 ..Default::default()
             },
         );
-        let Ok(client) = Client::new(&info) else {
-            publish(snapshots, LcuSnapshot::default());
-            return;
-        };
-        if !self
-            .ready_endpoint
-            .as_ref()
-            .is_some_and(|endpoint| same_endpoint(endpoint, &info))
-        {
-            self.ready = ReadyCheckGuard::default();
-            self.ready_endpoint = Some(info.clone());
-        }
         self.session = Some(Session {
-            info,
+            endpoint,
             client,
             socket: None,
+            phase_failures: 0,
         });
     }
 }
@@ -227,12 +281,19 @@ struct ReadyCheck {
 
 #[derive(Default)]
 struct ReadyCheckGuard {
-    attempted: bool,
+    finished: bool,
+    attempts: u8,
+    retry_after: Option<Instant>,
     last_elapsed: Option<f64>,
 }
 
 impl ReadyCheckGuard {
-    fn should_accept(&mut self, check: &ReadyCheck, enabled: bool) -> bool {
+    fn start_attempt(
+        &mut self,
+        check: &ReadyCheck,
+        enabled: bool,
+        now: Instant,
+    ) -> Option<ReadyCheckAttempt<'_>> {
         if check.state != "InProgress" {
             if matches!(
                 check.state.as_str(),
@@ -240,25 +301,44 @@ impl ReadyCheckGuard {
             ) {
                 *self = Self::default();
             }
-            return false;
+            return None;
         }
         if let Some(elapsed) = check.timer {
             if self
                 .last_elapsed
                 .is_some_and(|previous| previous - elapsed > 1.0)
             {
-                self.attempted = false;
+                *self = Self::default();
             }
             self.last_elapsed = Some(elapsed);
         }
         if matches!(check.player_response.as_str(), "Accepted" | "Declined") {
-            self.attempted = true;
+            self.finished = true;
         }
-        if !enabled || self.attempted || check.player_response != "None" {
-            return false;
+        if !enabled
+            || self.finished
+            || check.player_response != "None"
+            || self.attempts >= ACCEPT_ATTEMPT_LIMIT
+            || self.retry_after.is_some_and(|deadline| now < deadline)
+        {
+            return None;
         }
-        self.attempted = true;
-        true
+        self.attempts += 1;
+        Some(ReadyCheckAttempt(self))
+    }
+}
+
+struct ReadyCheckAttempt<'a>(&'a mut ReadyCheckGuard);
+
+impl ReadyCheckAttempt<'_> {
+    fn succeed(self) {
+        self.0.finished = true;
+    }
+}
+
+impl Drop for ReadyCheckAttempt<'_> {
+    fn drop(&mut self) {
+        self.0.retry_after = Some(Instant::now() + ACCEPT_RETRY_DELAY);
     }
 }
 
@@ -275,24 +355,54 @@ mod tests {
     }
 
     #[test]
-    fn attempts_at_most_once_per_ready_check_even_after_toggle_or_failed_post() {
+    fn retries_failed_or_cancelled_posts_after_delay_up_to_the_limit() {
         let mut guard = ReadyCheckGuard::default();
-        assert!(!guard.should_accept(&check("InProgress", "None", 1.0), false));
-        assert!(guard.should_accept(&check("InProgress", "None", 2.0), true));
-        assert!(!guard.should_accept(&check("InProgress", "None", 2.0), true));
-        assert!(!guard.should_accept(&check("InProgress", "None", 2.1), false));
-        assert!(!guard.should_accept(&check("InProgress", "None", 2.2), true));
-        assert!(!guard.should_accept(&check("StrangerNotReady", "Accepted", 5.0), true));
-        assert!(guard.should_accept(&check("InProgress", "None", 0.5), true));
+        let pending = check("InProgress", "None", 2.0);
+        let mut now = Instant::now();
+        for _ in 0..ACCEPT_ATTEMPT_LIMIT {
+            assert!(guard.start_attempt(&pending, false, now).is_none());
+            drop(guard.start_attempt(&pending, true, now).unwrap());
+            now = guard.retry_after.unwrap();
+            assert!(
+                guard
+                    .start_attempt(&pending, true, now - Duration::from_millis(1))
+                    .is_none()
+            );
+        }
+        assert!(guard.start_attempt(&pending, true, now).is_none());
+        assert!(
+            guard
+                .start_attempt(&check("StrangerNotReady", "None", 5.0), true, now)
+                .is_none()
+        );
+        guard.start_attempt(&pending, true, now).unwrap().succeed();
+        assert!(
+            guard
+                .start_attempt(&pending, true, now + ACCEPT_RETRY_DELAY)
+                .is_none()
+        );
     }
 
     #[test]
     fn skips_manual_responses_and_detects_a_new_check_after_missed_events() {
         let mut guard = ReadyCheckGuard::default();
-        assert!(!guard.should_accept(&check("InProgress", "Declined", 1.0), true));
-        assert!(!guard.should_accept(&check("InProgress", "Accepted", 5.0), true));
-        assert!(!guard.should_accept(&check("Invalid", "None", 0.0), true));
-        assert!(!guard.should_accept(&check("InProgress", "None", 4.8), true));
-        assert!(guard.should_accept(&check("InProgress", "None", 0.5), true));
+        let now = Instant::now();
+        for (state, response, elapsed) in [
+            ("InProgress", "Declined", 1.0),
+            ("InProgress", "Accepted", 5.0),
+            ("Invalid", "None", 0.0),
+            ("InProgress", "None", 4.8),
+        ] {
+            assert!(
+                guard
+                    .start_attempt(&check(state, response, elapsed), true, now)
+                    .is_none()
+            );
+        }
+        assert!(
+            guard
+                .start_attempt(&check("InProgress", "None", 0.5), true, now)
+                .is_some()
+        );
     }
 }

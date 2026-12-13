@@ -100,21 +100,6 @@ impl FromStr for ConnectionInfo {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum ConnectionState {
-    Disconnected,
-    Connecting,
-    Connected(ConnectionInfo),
-}
-
-pub trait LcuClient {
-    type Error: std::error::Error;
-
-    fn connect(&mut self, connection: ConnectionInfo) -> Result<(), Self::Error>;
-    fn disconnect(&mut self);
-    fn state(&self) -> &ConnectionState;
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

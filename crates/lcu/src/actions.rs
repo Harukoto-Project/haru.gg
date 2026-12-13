@@ -67,14 +67,7 @@ impl Client {
         let _write = self.write_lock.lock().await;
         let pages: Vec<RunePage> = self.get(PAGES).await?;
         let inventory: RuneInventory = self.get(INVENTORY).await?;
-        let target = match rune_target(&pages, &inventory, None) {
-            Some(target) => target,
-            None => {
-                let current = self.get(CURRENT_PAGE).await?;
-                rune_target(&pages, &inventory, Some(&current))
-                    .ok_or(ClientError::NoWritableRunePage)?
-            }
-        };
+        let target = rune_target(&pages, &inventory).ok_or(ClientError::NoWritableRunePage)?;
         let body = json!({
             "name": HARU_PAGE,
             "primaryStyleId": loadout.primary_style_id,
@@ -138,20 +131,11 @@ fn has_page_capacity(inventory: &RuneInventory) -> bool {
     inventory.can_add_custom_page && inventory.custom_page_count < inventory.owned_page_count
 }
 
-fn rune_target(
-    pages: &[RunePage],
-    inventory: &RuneInventory,
-    current: Option<&RunePage>,
-) -> Option<RuneTarget> {
+fn rune_target(pages: &[RunePage], inventory: &RuneInventory) -> Option<RuneTarget> {
     if let Some(id) = existing_haru_page(pages) {
         return Some(RuneTarget::Update(id));
     }
-    if has_page_capacity(inventory) {
-        return Some(RuneTarget::Create);
-    }
-    current
-        .filter(|page| page.is_editable && page.id > 0)
-        .map(|page| RuneTarget::Update(page.id))
+    has_page_capacity(inventory).then_some(RuneTarget::Create)
 }
 
 fn identity(item_set: &Value, property: &str) -> Option<String> {
@@ -199,7 +183,7 @@ mod tests {
     }
 
     #[test]
-    fn chooses_haru_page_then_capacity_then_editable_current_page() {
+    fn uses_haru_page_or_free_capacity_without_overwriting_other_pages() {
         let free = RuneInventory {
             can_add_custom_page: true,
             custom_page_count: 1,
@@ -213,26 +197,19 @@ mod tests {
             can_add_custom_page: false,
             ..free
         };
-        let current = page(5, "Mine", true);
-        let preset = page(1, "Preset", false);
         assert_eq!(
             rune_target(
                 &[page(1, HARU_PAGE, false), page(4, HARU_PAGE, true)],
-                &free,
-                Some(&current)
+                &full,
             ),
             Some(RuneTarget::Update(4))
         );
         assert_eq!(
-            rune_target(&[], &free, Some(&current)),
+            rune_target(&[page(5, "Mine", true)], &free),
             Some(RuneTarget::Create)
         );
-        assert_eq!(
-            rune_target(&[], &full, Some(&current)),
-            Some(RuneTarget::Update(5))
-        );
-        assert_eq!(rune_target(&[], &locked, Some(&preset)), None);
-        assert_eq!(rune_target(&[], &full, None), None);
+        assert_eq!(rune_target(&[page(5, "Mine", true)], &full), None);
+        assert_eq!(rune_target(&[page(1, HARU_PAGE, false)], &locked), None);
     }
 
     #[test]

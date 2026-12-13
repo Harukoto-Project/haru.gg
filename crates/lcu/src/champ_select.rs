@@ -43,18 +43,17 @@ pub(crate) struct Session {
     actions: Vec<Vec<Action>>,
     #[serde(default)]
     bans: Bans,
-    timer: Timer,
+    #[serde(default)]
+    timer: Option<Timer>,
 }
 
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[derive(Default, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
 struct Timer {
     phase: String,
     adjusted_time_left_in_phase: i64,
     total_time_in_phase: i64,
-    #[serde(default)]
     internal_now_in_epoch_ms: i64,
-    #[serde(default)]
     is_infinite: bool,
 }
 
@@ -71,8 +70,7 @@ struct Bans {
 #[serde(rename_all = "camelCase")]
 struct Player {
     cell_id: i64,
-    #[serde(default)]
-    assigned_position: String,
+    assigned_position: Option<String>,
     #[serde(default)]
     champion_id: i32,
     #[serde(default)]
@@ -143,7 +141,7 @@ impl From<Session> for ChampSelect {
                     team.push(map_player(
                         &Player {
                             cell_id: action.actor_cell_id,
-                            assigned_position: String::new(),
+                            assigned_position: None,
                             champion_id: 0,
                             champion_pick_intent: 0,
                         },
@@ -152,7 +150,7 @@ impl From<Session> for ChampSelect {
                 }
             }
         }
-        let timer = session.timer;
+        let timer = session.timer.unwrap_or_default();
         let remaining_ms = timer.adjusted_time_left_in_phase.max(0);
         Self {
             local_player_cell_id: session.local_player_cell_id,
@@ -197,8 +195,10 @@ fn map_player(player: &Player, actions: &[&Action]) -> ChampSelectPlayer {
     };
     ChampSelectPlayer {
         cell_id: player.cell_id,
-        assigned_position: (!player.assigned_position.is_empty())
-            .then(|| player.assigned_position.clone()),
+        assigned_position: player
+            .assigned_position
+            .clone()
+            .filter(|position| !position.is_empty()),
         picked_champion_id,
         hovered_champion_id,
     }
@@ -246,5 +246,31 @@ mod tests {
         assert_eq!(draft.assigned_position, None);
         assert_eq!(draft.timer.remaining_ms, 0);
         assert_eq!(draft.timer.ends_at_ms, None);
+    }
+
+    #[test]
+    fn allows_null_positions_and_missing_timer_fields() {
+        for timer in [
+            serde_json::Value::Null,
+            serde_json::json!({"phase": "BAN_PICK"}),
+        ] {
+            let session: Session = serde_json::from_value(serde_json::json!({
+                "localPlayerCellId": 1,
+                "myTeam": [{"cellId": 1, "assignedPosition": null}],
+                "theirTeam": [{"cellId": 2}],
+                "timer": timer,
+            }))
+            .unwrap();
+            let draft = ChampSelect::from(session);
+            assert_eq!(draft.assigned_position, None);
+            assert_eq!(draft.enemies[0].assigned_position, None);
+            assert_eq!(
+                draft.timer.phase,
+                timer["phase"].as_str().unwrap_or_default()
+            );
+            assert_eq!(draft.timer.remaining_ms, 0);
+            assert_eq!(draft.timer.total_ms, 0);
+            assert_eq!(draft.timer.ends_at_ms, None);
+        }
     }
 }

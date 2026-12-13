@@ -29,6 +29,21 @@ pub enum ClientError {
     MissingItemSetIdentity,
 }
 
+impl ClientError {
+    pub(crate) fn diagnostic(&self) -> String {
+        match self {
+            Self::Request(error) if error.is_timeout() => "request timed out".into(),
+            Self::Request(error) if error.is_connect() => "connection failed".into(),
+            Self::Request(error) if error.is_decode() => "response decoding failed".into(),
+            Self::Request(error) => match error.status() {
+                Some(status) => format!("HTTP status {}", status.as_u16()),
+                None => self.to_string(),
+            },
+            _ => self.to_string(),
+        }
+    }
+}
+
 pub struct Client {
     http: reqwest::Client,
     authority: String,

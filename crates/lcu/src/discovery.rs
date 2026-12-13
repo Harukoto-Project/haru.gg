@@ -2,42 +2,45 @@ use std::path::{Path, PathBuf};
 
 use crate::{ConnectionInfo, Protocol};
 
-pub(crate) async fn discover(override_path: Option<&Path>) -> Option<ConnectionInfo> {
+pub(crate) struct Endpoint {
+    pub info: ConnectionInfo,
+    pub lockfile: Option<PathBuf>,
+}
+
+pub(crate) fn is_lockfile_path(path: &Path) -> bool {
+    path.file_name() == Some(std::ffi::OsStr::new("lockfile"))
+}
+
+pub(crate) async fn discover(override_path: Option<&Path>) -> Option<Endpoint> {
     if let Some(path) = override_path {
-        return read_lockfile(path).await;
+        if !is_lockfile_path(path) {
+            return None;
+        }
+        return endpoint_from_lockfile(path.to_owned()).await;
     }
 
     #[cfg(windows)]
-    if let Ok(processes) = tokio::task::spawn_blocking(windows_processes).await {
-        for process in processes {
-            if let Some(info) = process
-                .command_line
-                .as_deref()
-                .and_then(|command| connection_from_command(process.process_id, command))
-            {
-                return Some(info);
-            }
-            if let Some(path) = process
-                .executable_path
-                .as_deref()
-                .and_then(|exe| Path::new(exe).parent())
-                .map(|directory| directory.join("lockfile"))
-                && let Some(info) = read_lockfile(&path).await
-            {
-                return Some(info);
-            }
-        }
+    if let Some(endpoint) = discover_windows().await {
+        return Some(endpoint);
     }
 
     for path in standard_paths() {
-        if let Some(info) = read_lockfile(&path).await {
-            return Some(info);
+        if let Some(endpoint) = endpoint_from_lockfile(path).await {
+            return Some(endpoint);
         }
     }
     None
 }
 
-async fn read_lockfile(path: &Path) -> Option<ConnectionInfo> {
+async fn endpoint_from_lockfile(path: PathBuf) -> Option<Endpoint> {
+    let info = read_lockfile(&path).await?;
+    Some(Endpoint {
+        info,
+        lockfile: Some(path),
+    })
+}
+
+pub(crate) async fn read_lockfile(path: &Path) -> Option<ConnectionInfo> {
     use std::io::Read;
 
     let path = path.to_owned();
@@ -100,12 +103,46 @@ struct LeagueProcess {
 }
 
 #[cfg(windows)]
-fn windows_processes() -> Vec<LeagueProcess> {
-    wmi::WMIConnection::new().and_then(|connection| {
-        connection.raw_query(
-            "SELECT ProcessId, CommandLine, ExecutablePath FROM Win32_Process WHERE Name = 'LeagueClientUx.exe'",
-        )
-    }).unwrap_or_default()
+async fn discover_windows() -> Option<Endpoint> {
+    let processes = match tokio::task::spawn_blocking(windows_processes).await {
+        Ok(Ok(processes)) => processes,
+        Ok(Err(message)) => {
+            log::warn!("{message}");
+            return None;
+        }
+        Err(_) => {
+            log::warn!("LCU WMI discovery task failed");
+            return None;
+        }
+    };
+    for process in processes {
+        let lockfile = process
+            .executable_path
+            .as_deref()
+            .and_then(|exe| Path::new(exe).parent())
+            .map(|directory| directory.join("lockfile"));
+        if let Some(path) = &lockfile
+            && let Some(info) = read_lockfile(path).await
+        {
+            return Some(Endpoint { info, lockfile });
+        }
+        if let Some(info) = process
+            .command_line
+            .as_deref()
+            .and_then(|command| connection_from_command(process.process_id, command))
+        {
+            return Some(Endpoint { info, lockfile });
+        }
+    }
+    None
+}
+
+#[cfg(windows)]
+fn windows_processes() -> Result<Vec<LeagueProcess>, &'static str> {
+    let connection = wmi::WMIConnection::new().map_err(|_| "LCU WMI connection failed")?;
+    connection
+        .raw_query("SELECT ProcessId, CommandLine, ExecutablePath FROM Win32_Process WHERE Name = 'LeagueClientUx.exe'")
+        .map_err(|_| "LCU WMI process query failed")
 }
 
 #[cfg(any(windows, test))]
@@ -134,12 +171,17 @@ mod tests {
     #[tokio::test]
     async fn reads_an_explicit_lockfile_and_observes_replacement_and_removal() {
         let directory = tempfile::tempdir().unwrap();
-        let path = directory.path().join("custom-lockfile");
+        let path = directory.path().join("lockfile");
         assert!(discover(Some(&path)).await.is_none());
         std::fs::write(&path, "LeagueClient:42:1234:sample:https").unwrap();
-        assert_eq!(discover(Some(&path)).await.unwrap().port, 1234);
+        let endpoint = discover(Some(&path)).await.unwrap();
+        assert_eq!(endpoint.info.port, 1234);
+        assert_eq!(endpoint.lockfile.as_deref(), Some(path.as_path()));
         std::fs::write(&path, "LeagueClient:43:2345:another:https").unwrap();
-        assert_eq!(discover(Some(&path)).await.unwrap().port, 2345);
+        assert_eq!(read_lockfile(&path).await.unwrap().port, 2345);
+        let other = directory.path().join("other");
+        std::fs::copy(&path, &other).unwrap();
+        assert!(discover(Some(&other)).await.is_none());
         std::fs::write(&path, "LeagueClient:43:2345:another:http").unwrap();
         assert!(discover(Some(&path)).await.is_none());
         std::fs::remove_file(&path).unwrap();

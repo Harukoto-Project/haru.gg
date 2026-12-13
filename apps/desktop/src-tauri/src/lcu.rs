@@ -57,6 +57,9 @@ pub async fn set_lcu_settings(
     state: State<'_, LcuState>,
     settings: LcuSettings,
 ) -> Result<(), String> {
+    if !settings.has_valid_lockfile_path() {
+        return Err("ファイル名が lockfile のパスを指定してください。".into());
+    }
     let _save = state.save.lock().await;
     let store = app
         .store_builder(SETTINGS_FILE)
