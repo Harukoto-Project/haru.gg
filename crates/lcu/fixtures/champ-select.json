@@ -1,0 +1,35 @@
+{
+  "localPlayerCellId": 1,
+  "myTeam": [
+    {"cellId": 1, "assignedPosition": "middle", "championId": 103, "championPickIntent": 34},
+    {"cellId": 2, "assignedPosition": "bottom", "championId": 0, "championPickIntent": 22},
+    {"cellId": 3, "assignedPosition": "utility", "championId": 0, "championPickIntent": 16}
+  ],
+  "theirTeam": [
+    {"cellId": 6, "assignedPosition": "", "championId": 0, "championPickIntent": 0}
+  ],
+  "bans": {"myTeamBans": [157, -1], "theirTeamBans": [55, 0]},
+  "actions": [
+    [
+      {"actorCellId": 1, "type": "ban", "championId": 157, "completed": true, "isAllyAction": true},
+      {"actorCellId": 6, "type": "ban", "championId": 777, "completed": true, "isAllyAction": false},
+      {"actorCellId": 3, "type": "ban", "championId": 12, "isInProgress": true, "isAllyAction": true}
+    ],
+    [
+      {"actorCellId": 1, "type": "pick", "championId": 34, "completed": true, "isAllyAction": true},
+      {"actorCellId": 6, "type": "pick", "championId": 24, "completed": true, "isAllyAction": false}
+    ],
+    [
+      {"actorCellId": 2, "type": "pick", "championId": 51, "isInProgress": true, "isAllyAction": true},
+      {"actorCellId": 7, "type": "pick", "championId": 11, "isInProgress": true, "isAllyAction": false},
+      {"actorCellId": 3, "type": "pick", "championId": 0, "isAllyAction": true}
+    ]
+  ],
+  "timer": {
+    "phase": "BAN_PICK",
+    "adjustedTimeLeftInPhase": 11000,
+    "totalTimeInPhase": 30000,
+    "internalNowInEpochMs": 1700000000000,
+    "isInfinite": false
+  }
+}

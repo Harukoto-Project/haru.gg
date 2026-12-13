@@ -1,3 +1,16 @@
+mod actions;
+mod champ_select;
+mod client;
+mod discovery;
+mod runner;
+mod tls;
+mod wamp;
+
+pub use actions::{RuneLoadout, Spells};
+pub use champ_select::{ChampSelect, ChampSelectPlayer, ChampSelectTimer};
+pub use client::{Client, ClientError};
+pub use runner::{LcuSettings, LcuSnapshot, LcuStatus, run};
+
 use std::{fmt, str::FromStr};
 
 use thiserror::Error;
@@ -85,21 +98,6 @@ impl FromStr for ConnectionInfo {
             },
         })
     }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum ConnectionState {
-    Disconnected,
-    Connecting,
-    Connected(ConnectionInfo),
-}
-
-pub trait LcuClient {
-    type Error: std::error::Error;
-
-    fn connect(&mut self, connection: ConnectionInfo) -> Result<(), Self::Error>;
-    fn disconnect(&mut self);
-    fn state(&self) -> &ConnectionState;
 }
 
 #[cfg(test)]

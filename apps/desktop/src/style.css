@@ -119,3 +119,39 @@ progress {
   color: #ffb9b9;
   overflow-wrap: anywhere;
 }
+
+.lcu-panel {
+  margin-top: 16px;
+}
+
+.lcu-status,
+.lcu-toggle,
+.lcu-form {
+  margin-top: 16px;
+}
+
+.lcu-status p + p {
+  margin-top: 4px;
+}
+
+.lcu-toggle,
+.lcu-path {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.lcu-path {
+  margin-top: 8px;
+}
+
+.lcu-path input {
+  flex: 1;
+  min-width: 0;
+  padding: 8px 12px;
+  border: 1px solid #52678d;
+  border-radius: 8px;
+  font: inherit;
+  color: #eef3ff;
+  background: #24334f;
+}

@@ -9,6 +9,7 @@ license = "Apache-2.0"
 repository = "https://github.com/Harukoto-Project/haru.gg"
 
 [workspace.dependencies]
+haru-lcu = { path = "crates/lcu" }
 haru-data = { path = "crates/data" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
