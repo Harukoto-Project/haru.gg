@@ -1,5 +1,6 @@
 import { isTauri } from '@tauri-apps/api/core';
 import type { ReactNode } from 'react';
+import { Champion } from './Champions';
 import { positionLabel, type DraftPlayer } from './Draft';
 import { Icon, type IconName } from './Icon';
 import {
@@ -9,7 +10,6 @@ import {
   gameflowLabel,
   type Lcu,
 } from './LcuPanel';
-import { OverlayControls, type useOverlay } from './OverlayControls';
 
 export const modifier = /Mac/.test(navigator.platform) ? '⌘' : 'Ctrl+';
 
@@ -87,7 +87,7 @@ export function Inspector({
       </header>
       {player ? (
         <>
-          <div className="inspector-subject">
+          <div className="inspector-subject" data-team={player.team.key}>
             <Icon name="player" />
             <span>
               {player.team.label} / プレイヤー{' '}
@@ -99,11 +99,11 @@ export function Inspector({
               ['セル ID', <bdi className="numeric">{player.cellId}</bdi>],
               ['担当', positionLabel(player.assignedPosition)],
               [
-                '選択中',
+                player.isPicking ? '選択中' : 'ホバー',
                 player.hoveredChampionId === null ? (
                   '—'
                 ) : (
-                  <bdi className="numeric">#{player.hoveredChampionId}</bdi>
+                  <Champion id={player.hoveredChampionId} />
                 ),
               ],
               [
@@ -111,7 +111,7 @@ export function Inspector({
                 player.pickedChampionId === null ? (
                   '—'
                 ) : (
-                  <bdi className="numeric">#{player.pickedChampionId}</bdi>
+                  <Champion id={player.pickedChampionId} />
                 ),
               ],
             ]}
@@ -151,17 +151,22 @@ export function Inspector({
   );
 }
 
-export function ClientWorkspace({
-  lcu,
-  overlay,
-}: {
-  lcu: Lcu;
-  overlay: ReturnType<typeof useOverlay>;
-}) {
+export function OverlayLink() {
+  return (
+    <div className="setting-row">
+      <span className="field-label">オーバーレイ</span>
+      <a className="inline-link" href="#overlay">
+        起動・停止を管理
+      </a>
+    </div>
+  );
+}
+
+export function ClientWorkspace({ lcu }: { lcu: Lcu }) {
   const gameflow = gameflowLabel(lcu.snapshot?.gameflow);
   const browser = !isTauri();
   return (
-    <>
+    <div className="client-panes">
       <section aria-labelledby="client-session">
         <div className="section-bar">
           <h2 id="client-session">セッション</h2>
@@ -198,13 +203,13 @@ export function ClientWorkspace({
           }
         />
       </section>
-      <section className="client-play" aria-labelledby="client-play">
+      <section aria-labelledby="client-play">
         <div className="section-bar">
           <h2 id="client-play">ゲーム補助</h2>
         </div>
         <AutoAccept lcu={lcu} />
-        <OverlayControls overlay={overlay} />
+        <OverlayLink />
       </section>
-    </>
+    </div>
   );
 }

@@ -1,11 +1,35 @@
 import { invoke, isTauri } from '@tauri-apps/api/core';
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 
-export function useOverlay() {
+export function useOverlay(visible: boolean) {
   const [busy, setBusy] = useState(false);
+  const [running, setRunning] = useState<boolean | null>(null);
   const [message, setMessage] = useState('');
   const [error, setError] = useState('');
-  const disabled = !isTauri() || busy;
+  const available = isTauri();
+  const disabled = !available || busy;
+
+  useEffect(() => {
+    if (!visible || !available || busy) return;
+    let active = true;
+    let next: number;
+
+    async function check() {
+      try {
+        const status = await invoke<boolean>('overlay_running');
+        if (active) setRunning(status);
+      } catch {
+        if (active) setRunning(null);
+      }
+      if (active) next = window.setTimeout(() => void check(), 2000);
+    }
+
+    void check();
+    return () => {
+      active = false;
+      window.clearTimeout(next);
+    };
+  }, [visible, available, busy]);
 
   async function control(action: 'start' | 'stop') {
     if (disabled) return;
@@ -14,6 +38,7 @@ export function useOverlay() {
     setError('');
     try {
       await invoke(action === 'start' ? 'start_overlay' : 'stop_overlay');
+      setRunning(action === 'start');
       setMessage(action === 'start' ? '起動しました。' : '停止しました。');
     } catch (cause) {
       setMessage('');
@@ -23,20 +48,33 @@ export function useOverlay() {
     }
   }
 
-  return { control, disabled, message, error };
+  return { control, available, disabled, running, message, error };
 }
 
-export function OverlayControls({
+export function OverlayWorkspace({
   overlay,
 }: {
   overlay: ReturnType<typeof useOverlay>;
 }) {
-  const { disabled, control, message, error } = overlay;
+  const { available, disabled, running, control, message, error } = overlay;
+  const status = running === null ? '未確認' : running ? '稼働中' : '停止中';
   return (
-    <>
+    <section aria-labelledby="overlay-controls">
+      <div className="section-bar">
+        <h2 id="overlay-controls">プロセス</h2>
+      </div>
       <div className="setting-row">
         <div>
-          <p className="field-label">オーバーレイ</p>
+          <p className="connection" role="status">
+            <span
+              className="status-dot"
+              data-connected={running === true}
+              aria-hidden="true"
+            />
+            <span className="field-label">
+              {available ? status : 'ブラウザでは利用不可'}
+            </span>
+          </p>
           <p className="supporting">ゲーム画面に重ねて表示します。</p>
         </div>
         <div className="actions" role="group" aria-label="オーバーレイ操作">
@@ -59,6 +97,6 @@ export function OverlayControls({
       <p className="feedback" role="status" data-error={!!error}>
         {error || message}
       </p>
-    </>
+    </section>
   );
 }

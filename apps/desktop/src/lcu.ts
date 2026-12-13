@@ -13,6 +13,7 @@ interface ChampSelectPlayer {
   assignedPosition: string | null;
   pickedChampionId: number | null;
   hoveredChampionId: number | null;
+  isPicking?: boolean;
 }
 
 export interface ChampSelect {

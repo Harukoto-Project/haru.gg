@@ -7,7 +7,8 @@ import {
 } from 'react';
 import { createRoot } from 'react-dom/client';
 import { CommandPalette, matches, type Command } from './CommandPalette';
-import { Draft, draftPlayers } from './Draft';
+import { ChampionCatalog, useChampionCatalog } from './Champions';
+import { Draft, DraftPhase, draftPlayers } from './Draft';
 import { Icon } from './Icon';
 import {
   AutoAccept,
@@ -16,10 +17,11 @@ import {
   gameflowLabel,
   useLcu,
 } from './LcuPanel';
-import { OverlayControls, useOverlay } from './OverlayControls';
+import { OverlayWorkspace, useOverlay } from './OverlayControls';
 import {
   ClientWorkspace,
   Inspector,
+  OverlayLink,
   ToolbarButton,
   modifier,
 } from './Workbench';
@@ -30,9 +32,10 @@ import './styles/base.css';
 import './styles/components.css';
 
 const views = [
-  { id: 'client', label: 'クライアント', icon: 'client' },
-  { id: 'champ-select', label: 'チャンプセレクト', icon: 'draft' },
-  { id: 'settings', label: '設定', icon: 'settings' },
+  { id: 'client', label: 'クライアント', icon: 'client', key: '1' },
+  { id: 'champ-select', label: 'チャンプセレクト', icon: 'draft', key: '2' },
+  { id: 'overlay', label: 'オーバーレイ', icon: 'overlay', key: '4' },
+  { id: 'settings', label: '設定', icon: 'settings', key: '3' },
 ] as const;
 
 const categories = [
@@ -74,17 +77,19 @@ function App() {
   const details = usePaneWidth('haru-inspector-width', 208, 188, 240);
   const lcu = useLcu();
   const update = useUpdater();
-  const overlay = useOverlay();
-
   const { view, category } = location;
+  const inOverlay = view.id === 'overlay';
+  const overlay = useOverlay(inOverlay);
   const draft = lcu.snapshot?.champSelect;
+  const champions = useChampionCatalog(view.id === 'champ-select' && !!draft);
   const players = draft ? draftPlayers(draft) : [];
   const player =
     players.find(({ id }) => id === selectedId) ??
     players.find(({ local }) => local) ??
     players[0];
   const settings = view.id === 'settings';
-  const showInspector = !settings && inspector;
+  const canInspect = !settings && !inOverlay;
+  const showInspector = canInspect && inspector;
   const inDraft = view.id === 'champ-select';
   const gameflow = gameflowLabel(lcu.snapshot?.gameflow);
 
@@ -114,12 +119,12 @@ function App() {
   }, []);
 
   const toggleInspector = useCallback(() => {
-    if (settings) return;
+    if (!canInspect) return;
     if (inspector && document.activeElement?.closest('#inspector')) {
       inspectorButton.current?.querySelector('button')?.focus();
     }
     setInspector(!inspector);
-  }, [inspector, settings]);
+  }, [inspector, canInspect]);
 
   function toggleDensity() {
     setComfortable(!comfortable);
@@ -143,7 +148,7 @@ function App() {
     group: '表示',
     icon: 'inspector',
     shortcut: `${modifier}I`,
-    disabled: settings,
+    disabled: !canInspect,
     run: toggleInspector,
   };
   const densityCommand: Command = {
@@ -155,12 +160,12 @@ function App() {
   };
 
   const commands: Command[] = [
-    ...views.map((item, index) => ({
+    ...views.map((item) => ({
       id: item.id,
       label: `${item.label}を開く`,
       group: '移動',
       icon: item.icon,
-      shortcut: `${modifier}${index + 1}`,
+      shortcut: `${modifier}${item.key}`,
       run: () => navigate(item.id),
     })),
     {
@@ -245,26 +250,23 @@ function App() {
         setPalette(true);
         return;
       }
-      const destination = /^[1-3]$/.test(key)
-        ? views[Number(key) - 1]
-        : undefined;
+      const destination = views.find((item) => item.key === key);
       if (destination) {
         event.preventDefault();
         navigate(destination.id);
-      } else if (key === 'i' && !settings) {
+      } else if (key === 'i' && canInspect) {
         event.preventDefault();
         toggleInspector();
       }
     }
     window.addEventListener('keydown', keydown);
     return () => window.removeEventListener('keydown', keydown);
-  }, [palette, settings, navigate, toggleInspector]);
+  }, [palette, canInspect, navigate, toggleInspector]);
 
   const visibleCategories = categories.filter((item) =>
     matches(settingsQuery, `${item.label} ${item.keywords}`),
   );
   const updateStatuses: Partial<Record<typeof update.status, string>> = {
-    available: '更新あり',
     checking: '更新を確認中…',
     installing: `ダウンロード ${update.progressText}`,
     saving: 'チャンネル保存中…',
@@ -278,245 +280,284 @@ function App() {
   } as CSSProperties;
 
   return (
-    <div
-      className="app-shell"
-      data-density={comfortable ? 'comfortable' : 'compact'}
-      style={shellStyle}
-    >
-      <a
-        className="skip-link"
-        href="#main-content"
-        onClick={(event) => {
-          event.preventDefault();
-          main.current?.focus();
-        }}
+    <ChampionCatalog.Provider value={champions}>
+      <div
+        className="app-shell"
+        data-density={comfortable ? 'comfortable' : 'compact'}
+        style={shellStyle}
       >
-        メインコンテンツへ
-      </a>
-      <header className="app-header">
-        <span translate="no">Haru.GG</span>
-      </header>
-      <div className="toolbar" role="group" aria-label="ツールバー">
-        <div className="toolbar-location" aria-hidden="true">
-          <Icon name={view.icon} />
-          <span>{view.label}</span>
-        </div>
-        <button
-          type="button"
-          className="palette-trigger"
-          aria-haspopup="dialog"
-          onClick={() => setPalette(true)}
+        <a
+          className="skip-link"
+          href="#main-content"
+          onClick={(event) => {
+            event.preventDefault();
+            main.current?.focus();
+          }}
         >
-          <Icon name="search" />
-          <span>検索・コマンド</span>
-          <kbd>{modifier}K</kbd>
-        </button>
-        <div className="toolbar-tools">
-          <ToolbarButton
-            icon="refresh"
-            label={updateCommand.label}
-            execute={updateCommand.run}
-            disabled={updateCommand.disabled}
-          />
-          <ToolbarButton
-            icon="density"
-            label={densityCommand.label}
-            execute={densityCommand.run}
-            pressed={comfortable}
-          />
-          <span ref={inspectorButton}>
-            <ToolbarButton
-              icon="inspector"
-              label={inspectorCommand.label}
-              shortcut={inspectorCommand.shortcut}
-              execute={inspectorCommand.run}
-              disabled={settings}
-              pressed={showInspector}
-            />
-          </span>
-        </div>
-      </div>
-      <div className="workbench" data-inspector={showInspector}>
-        <aside className="sidebar" id="sidebar">
-          <nav aria-label="ビュー">
-            <p className="nav-caption">ビュー</p>
-            {views.map(({ id, label, icon }, index) => (
-              <a
-                key={id}
-                className="nav-item"
-                href={`#${id}`}
-                aria-current={view.id === id ? 'page' : undefined}
+          メインコンテンツへ
+        </a>
+        <header className="app-header">
+          <div className="app-identity" translate="no">
+            <strong>Haru.GG</strong>
+            {update.version && (
+              <span
+                className="app-version numeric"
+                title={`v${update.version}`}
               >
-                <Icon name={icon} />
-                <span>{label}</span>
-                <kbd aria-hidden="true">
-                  {modifier}
-                  {index + 1}
-                </kbd>
-              </a>
-            ))}
-          </nav>
-          {settings && (
-            <nav className="category-nav" aria-label="設定カテゴリ">
-              <p className="nav-caption">設定カテゴリ</p>
-              <input
-                type="search"
-                className="settings-search"
-                name="settings-search"
-                autoComplete="off"
-                spellCheck={false}
-                aria-label="設定を絞り込む"
-                placeholder="設定を絞り込む…"
-                value={settingsQuery}
-                onChange={(event) => setSettingsQuery(event.target.value)}
-              />
-              {visibleCategories.map((item) => (
-                <a
-                  key={item.id}
-                  className="nav-item"
-                  href={`#settings/${item.id}`}
-                  aria-current={item === category ? 'location' : undefined}
-                  onClick={() => {
-                    if (item === category)
-                      document
-                        .getElementById(`settings/${item.id}`)
-                        ?.scrollIntoView({ block: 'nearest' });
-                  }}
-                >
-                  {item.label}
-                </a>
-              ))}
-            </nav>
-          )}
-        </aside>
-        <PaneDivider pane={sidebar} id="sidebar" label="サイドバーの幅" />
-        <main id="main-content" ref={main} tabIndex={-1}>
-          <header className="pane-header">
-            <h1>{view.label}</h1>
-            {view.id === 'client' && (
-              <span className="subtle" translate="no">
-                League of Legends
+                v{update.version}
               </span>
             )}
-          </header>
-          {view.id === 'client' && (
-            <ClientWorkspace lcu={lcu} overlay={overlay} />
-          )}
-          {inDraft &&
-            (draft ? (
-              <Draft
-                draft={draft}
-                selected={player}
-                select={setSelectedId}
-                inspect={(id) => {
-                  setSelectedId(id);
-                  setInspector(true);
-                }}
+          </div>
+          <button
+            type="button"
+            className="palette-trigger"
+            aria-haspopup="dialog"
+            onClick={() => setPalette(true)}
+          >
+            <Icon name="search" />
+            <span>検索・コマンド</span>
+            <kbd>{modifier}K</kbd>
+          </button>
+          <div className="toolbar-tools" role="group" aria-label="ツールバー">
+            {update.status === 'available' && (
+              <a
+                className="status-update header-update"
+                href="#settings/updates"
+                onClick={() => setSettingsQuery('')}
+                title={update.statusText}
+              >
+                <span
+                  className="status-dot"
+                  data-connected="true"
+                  aria-hidden="true"
+                />
+                <span role="status">更新あり</span>
+              </a>
+            )}
+            <ToolbarButton
+              icon="refresh"
+              label={updateCommand.label}
+              execute={updateCommand.run}
+              disabled={updateCommand.disabled}
+            />
+            <ToolbarButton
+              icon="density"
+              label={densityCommand.label}
+              execute={densityCommand.run}
+              pressed={comfortable}
+            />
+            <span ref={inspectorButton}>
+              <ToolbarButton
+                icon="inspector"
+                label={inspectorCommand.label}
+                shortcut={inspectorCommand.shortcut}
+                execute={inspectorCommand.run}
+                disabled={!canInspect}
+                pressed={showInspector}
               />
-            ) : (
-              <div className="draft-empty">
-                <p>進行中のチャンプセレクトはありません。</p>
-                <p className="subtle">
-                  セレクトが始まると、プレイヤーとバンが表示されます。
-                </p>
-              </div>
-            ))}
+            </span>
+          </div>
+        </header>
+        <nav className="view-nav" aria-label="ビュー">
+          {views.map(({ id, label, icon, key }) => (
+            <a
+              key={id}
+              className="view-link"
+              href={`#${id}`}
+              title={`${label} (${modifier}${key})`}
+              aria-current={view.id === id ? 'page' : undefined}
+            >
+              <Icon name={icon} />
+              <span>{label}</span>
+            </a>
+          ))}
+        </nav>
+        <div
+          className="workbench"
+          data-inspector={showInspector}
+          data-settings={settings}
+        >
           {settings && (
             <>
-              {!visibleCategories.length && (
-                <p className="empty-row" role="status">
-                  一致する設定はありません。
-                </p>
-              )}
-              {visibleCategories.map((item) => (
-                <section
-                  id={`settings/${item.id}`}
-                  key={item.id}
-                  className="settings-section"
-                  aria-labelledby={`settings-${item.id}-heading`}
-                >
-                  <div className="section-bar">
-                    <h2 id={`settings-${item.id}-heading`}>{item.label}</h2>
-                  </div>
-                  {item.id === 'connection' && <ClientSettings lcu={lcu} />}
-                  {item.id === 'play' && (
-                    <>
-                      <AutoAccept lcu={lcu} />
-                      <OverlayControls overlay={overlay} />
-                    </>
-                  )}
-                  {item.id === 'updates' && <UpdatePanel update={update} />}
-                </section>
-              ))}
+              <aside className="sidebar" id="sidebar">
+                <nav className="category-nav" aria-label="設定カテゴリ">
+                  <p className="nav-caption">設定カテゴリ</p>
+                  <input
+                    type="search"
+                    className="settings-search"
+                    name="settings-search"
+                    autoComplete="off"
+                    spellCheck={false}
+                    aria-label="設定を絞り込む"
+                    placeholder="設定を絞り込む…"
+                    value={settingsQuery}
+                    onChange={(event) => setSettingsQuery(event.target.value)}
+                  />
+                  {visibleCategories.map((item) => (
+                    <a
+                      key={item.id}
+                      className="nav-item"
+                      href={`#settings/${item.id}`}
+                      aria-current={
+                        item === (category ?? visibleCategories[0])
+                          ? 'location'
+                          : undefined
+                      }
+                      onClick={() => {
+                        if (item === category)
+                          document
+                            .getElementById(`settings/${item.id}`)
+                            ?.scrollIntoView({ block: 'nearest' });
+                      }}
+                    >
+                      {item.label}
+                    </a>
+                  ))}
+                </nav>
+              </aside>
+              <PaneDivider
+                pane={sidebar}
+                id="sidebar"
+                label="設定カテゴリの幅"
+              />
             </>
           )}
-        </main>
-        {showInspector && (
-          <>
-            <PaneDivider
-              pane={details}
-              id="inspector"
-              label="インスペクタの幅"
-              reversed
-            />
-            <Inspector
-              lcu={lcu}
-              player={inDraft ? player : undefined}
-              close={toggleInspector}
-            />
-          </>
+          <main id="main-content" ref={main} tabIndex={-1}>
+            <header className="pane-header">
+              <h1>{view.label}</h1>
+              {inDraft && draft && <DraftPhase draft={draft} />}
+              {view.id === 'client' && (
+                <span className="subtle" translate="no">
+                  League of Legends
+                </span>
+              )}
+            </header>
+            {view.id === 'client' && <ClientWorkspace lcu={lcu} />}
+            {inOverlay && <OverlayWorkspace overlay={overlay} />}
+            {inDraft &&
+              (draft ? (
+                <Draft
+                  draft={draft}
+                  selected={player}
+                  select={setSelectedId}
+                  inspect={(id) => {
+                    setSelectedId(id);
+                    setInspector(true);
+                  }}
+                />
+              ) : (
+                <div className="draft-empty">
+                  <p>進行中のチャンプセレクトはありません。</p>
+                  <p className="subtle">
+                    セレクトが始まると、プレイヤーとバンが表示されます。
+                  </p>
+                </div>
+              ))}
+            {settings && (
+              <>
+                {!visibleCategories.length && (
+                  <p className="empty-row" role="status">
+                    一致する設定はありません。
+                  </p>
+                )}
+                {visibleCategories.map((item) => (
+                  <section
+                    id={`settings/${item.id}`}
+                    key={item.id}
+                    className="settings-section"
+                    aria-labelledby={`settings-${item.id}-heading`}
+                  >
+                    <div className="section-bar">
+                      <h2 id={`settings-${item.id}-heading`}>{item.label}</h2>
+                    </div>
+                    {item.id === 'connection' && <ClientSettings lcu={lcu} />}
+                    {item.id === 'play' && (
+                      <>
+                        <AutoAccept lcu={lcu} />
+                        <OverlayLink />
+                      </>
+                    )}
+                    {item.id === 'updates' && <UpdatePanel update={update} />}
+                  </section>
+                ))}
+                {!settingsQuery.trim() && (
+                  <p className="data-attribution">
+                    Haru.GG は Riot Games の承認を受けておらず、Riot Games
+                    やその関連作品の制作・運営に携わる関係者の見解を反映するものではありません。Riot
+                    Games および関連作品は Riot Games, Inc.
+                    の商標または登録商標です。
+                  </p>
+                )}
+              </>
+            )}
+          </main>
+          {showInspector && (
+            <>
+              <PaneDivider
+                pane={details}
+                id="inspector"
+                label="インスペクタの幅"
+                reversed
+              />
+              <Inspector
+                lcu={lcu}
+                player={inDraft ? player : undefined}
+                close={toggleInspector}
+              />
+            </>
+          )}
+        </div>
+        <footer className="statusbar" aria-label="アプリの状態">
+          <div className="status-left" role="status">
+            <span className="status-lcu">
+              <span>LCU</span>
+              <Connection lcu={lcu} />
+            </span>
+            <span className="status-phase" title={gameflow}>
+              {gameflow}
+            </span>
+            <span>
+              自動承諾{' '}
+              {lcu.settings ? (lcu.settings.autoAccept ? 'オン' : 'オフ') : '—'}
+            </span>
+          </div>
+          {!inOverlay && (
+            <span
+              className="status-feedback"
+              title={overlay.error || overlay.message}
+              role="status"
+            >
+              {overlay.error || overlay.message}
+            </span>
+          )}
+          <div className="status-right">
+            {updateStatus && (
+              <a
+                className="status-update"
+                href="#settings/updates"
+                onClick={() => setSettingsQuery('')}
+                title={update.error || update.statusText}
+              >
+                <span role="status">{updateStatus}</span>
+              </a>
+            )}
+            <span translate="no">
+              {update.version ? `v${update.version}` : '—'}
+            </span>
+            <span translate="no">
+              {update.settings?.channel === 'stable'
+                ? 'Stable'
+                : update.settings?.channel === 'dev'
+                  ? 'Dev'
+                  : '—'}
+            </span>
+          </div>
+        </footer>
+        {palette && (
+          <CommandPalette commands={commands} close={() => setPalette(false)} />
         )}
       </div>
-      <footer className="statusbar" aria-label="アプリの状態">
-        <div className="status-left" role="status">
-          <span className="status-lcu">
-            <span>LCU</span>
-            <Connection lcu={lcu} />
-          </span>
-          <span className="status-phase" title={gameflow}>
-            {gameflow}
-          </span>
-          <span>
-            自動承諾{' '}
-            {lcu.settings ? (lcu.settings.autoAccept ? 'オン' : 'オフ') : '—'}
-          </span>
-        </div>
-        {view.id === 'champ-select' && (
-          <span
-            className="status-feedback"
-            title={overlay.error || overlay.message}
-            role="status"
-          >
-            {overlay.error || overlay.message}
-          </span>
-        )}
-        <div className="status-right">
-          {updateStatus && (
-            <a
-              className="status-update"
-              href="#settings/updates"
-              onClick={() => setSettingsQuery('')}
-              title={update.error || update.statusText}
-            >
-              <span role="status">{updateStatus}</span>
-            </a>
-          )}
-          <span translate="no">
-            {update.version ? `v${update.version}` : '—'}
-          </span>
-          <span translate="no">
-            {update.settings?.channel === 'stable'
-              ? 'Stable'
-              : update.settings?.channel === 'dev'
-                ? 'Dev'
-                : '—'}
-          </span>
-        </div>
-      </footer>
-      {palette && (
-        <CommandPalette commands={commands} close={() => setPalette(false)} />
-      )}
-    </div>
+    </ChampionCatalog.Provider>
   );
 }
 

@@ -13,6 +13,13 @@ const BUNDLED_SIDECAR: &str = "binaries/haru-gg-overlay";
 pub struct OverlayState(Mutex<Option<CommandChild>>);
 
 #[tauri::command]
+pub fn overlay_running(app: AppHandle) -> Result<bool, String> {
+    let state = app.state::<OverlayState>();
+    let running = state.0.lock().map_err(|error| error.to_string())?;
+    Ok(running.is_some())
+}
+
+#[tauri::command]
 pub fn start_overlay(app: AppHandle) -> Result<(), String> {
     let state = app.state::<OverlayState>();
     let mut running = state.0.lock().map_err(|error| error.to_string())?;

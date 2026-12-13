@@ -19,6 +19,7 @@ pub struct ChampSelectPlayer {
     pub assigned_position: Option<String>,
     pub picked_champion_id: Option<i32>,
     pub hovered_champion_id: Option<i32>,
+    pub is_picking: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -201,6 +202,7 @@ fn map_player(player: &Player, actions: &[&Action]) -> ChampSelectPlayer {
             .filter(|position| !position.is_empty()),
         picked_champion_id,
         hovered_champion_id,
+        is_picking: pick.is_some_and(|action| action.is_in_progress && !action.completed),
     }
 }
 
@@ -223,7 +225,9 @@ mod tests {
         assert_eq!(draft.allies[0].hovered_champion_id, None);
         assert_eq!(draft.allies[1].picked_champion_id, None);
         assert_eq!(draft.allies[1].hovered_champion_id, Some(51));
+        assert!(draft.allies[1].is_picking);
         assert_eq!(draft.allies[2].hovered_champion_id, Some(16));
+        assert!(!draft.allies[2].is_picking);
         assert_eq!(draft.enemies[0].picked_champion_id, Some(24));
         assert_eq!(draft.enemies[1].hovered_champion_id, Some(11));
         assert_eq!(draft.ally_bans, [157]);

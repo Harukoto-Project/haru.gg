@@ -1,6 +1,7 @@
 const paths = {
   client: 'M2 3h12v8H2z M5 14h6 M8 11v3',
   draft: 'M8 2l5 2v4c0 2.6-2.5 4.8-5 6-2.5-1.2-5-3.4-5-6V4z M6 8l1.5 1.5L10 7',
+  overlay: 'M2 3h12v10H2z M7 7h5v4H7z',
   settings: 'M2 4h12 M2 8h12 M2 12h12 M5 2.5v3 M11 6.5v3 M7 10.5v3',
   refresh: 'M13 6a5 5 0 1 0 0 4 M13 2.5V6H9.5',
   search: 'M7 2.5a4.5 4.5 0 1 0 0 9 4.5 4.5 0 0 0 0-9z M10.5 10.5l3 3',
