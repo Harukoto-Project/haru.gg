@@ -2,6 +2,7 @@ import { getVersion } from '@tauri-apps/api/app';
 import { relaunch } from '@tauri-apps/plugin-process';
 import { useEffect, useState } from 'react';
 import { createRoot } from 'react-dom/client';
+import { LcuPanel } from './LcuPanel';
 import {
   checkUpdate,
   getUpdateSettings,
@@ -211,6 +212,7 @@ function App() {
           )}
         </div>
       </section>
+      <LcuPanel />
     </main>
   );
 }

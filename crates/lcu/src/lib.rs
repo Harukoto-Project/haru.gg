@@ -1,3 +1,16 @@
+mod actions;
+mod champ_select;
+mod client;
+mod discovery;
+mod runner;
+mod tls;
+mod wamp;
+
+pub use actions::{RuneLoadout, Spells};
+pub use champ_select::{ChampSelect, ChampSelectPlayer, ChampSelectTimer};
+pub use client::{Client, ClientError};
+pub use runner::{LcuSettings, LcuSnapshot, LcuStatus, run};
+
 use std::{fmt, str::FromStr};
 
 use thiserror::Error;
