@@ -1,64 +1,46 @@
+import { isTauri } from '@tauri-apps/api/core';
 import { useEffect, useState } from 'react';
 import {
   getLcuSettings,
   getLcuSnapshot,
   listenToLcu,
   setLcuSettings,
-  type ChampSelect,
-  type LcuConnection,
   type LcuSettings,
   type LcuSnapshot,
 } from './lcu';
 
-const connectionMessages: Record<LcuConnection, string> = {
-  disconnected: '未接続',
-  connecting: '接続中',
-  connected: '接続済み',
-};
+const gameflowLabels: ReadonlyMap<string, string> = new Map([
+  ['None', 'ロビーに参加していません'],
+  ['Lobby', 'ロビー'],
+  ['Matchmaking', 'マッチ検索中'],
+  ['CheckedIntoTournament', 'トーナメントに参加済み'],
+  ['ReadyCheck', 'マッチ成立'],
+  ['ChampSelect', 'チャンプセレクト'],
+  ['GameStart', '試合開始'],
+  ['FailedToLaunch', '試合を起動できませんでした'],
+  ['InProgress', '試合中'],
+  ['Reconnect', '再接続待ち'],
+  ['WaitingForStats', '試合結果を取得中…'],
+  ['PreEndOfGame', '試合終了'],
+  ['EndOfGame', '試合結果'],
+  ['TerminatedInError', '試合が中断されました'],
+]);
 
-function ChampSelectSummary({ draft }: { draft: ChampSelect }) {
-  const [now, setNow] = useState(() => Date.now());
-  const { timer } = draft;
-
-  useEffect(() => {
-    if (timer.endsAtMs === null) return;
-    const interval = window.setInterval(() => setNow(Date.now()), 250);
-    return () => window.clearInterval(interval);
-  }, [timer.endsAtMs]);
-
-  const remainingMs =
-    timer.endsAtMs === null
-      ? timer.remainingMs
-      : Math.max(0, timer.endsAtMs - now);
-  const allies = draft.allies.filter(
-    (player) => player.pickedChampionId !== null,
-  );
-  const enemies = draft.enemies.filter(
-    (player) => player.pickedChampionId !== null,
-  );
-
-  return (
-    <>
-      <p>
-        チャンプセレクト · {timer.phase}
-        {!timer.isInfinite && ` · 残り ${Math.ceil(remainingMs / 1000)} 秒`}
-        {draft.assignedPosition && ` · ${draft.assignedPosition}`}
-      </p>
-      <p>
-        ピック確定 · 味方 {allies.length} / 敵 {enemies.length}
-      </p>
-    </>
-  );
-}
-
-export function LcuPanel() {
+export function useLcu() {
   const [snapshot, setSnapshot] = useState<LcuSnapshot>();
   const [settings, setSettings] = useState<LcuSettings>();
   const [path, setPath] = useState('');
   const [saving, setSaving] = useState(false);
-  const [error, setError] = useState('');
+  const [feedback, setFeedback] = useState<{
+    target: 'connection' | 'auto-accept' | 'lockfile';
+    message: string;
+    tone: 'info' | 'danger' | 'success';
+  }>();
+  const [initializationFailed, setInitializationFailed] = useState(false);
 
   useEffect(() => {
+    if (!isTauri()) return;
+
     let active = true;
     let receivedEvent = false;
     let unlisten: (() => void) | undefined;
@@ -85,7 +67,14 @@ export function LcuPanel() {
         setSettings(saved);
         setPath(saved.lockfilePath ?? '');
       } catch (cause) {
-        if (active) setError(String(cause));
+        if (active) {
+          setInitializationFailed(true);
+          setFeedback({
+            target: 'connection',
+            tone: 'danger',
+            message: String(cause),
+          });
+        }
       }
     }
 
@@ -96,85 +85,193 @@ export function LcuPanel() {
     };
   }, []);
 
-  async function saveSettings(next: LcuSettings) {
-    setError('');
+  const dirty = !!settings && (path.trim() || null) !== settings.lockfilePath;
+
+  useEffect(() => {
+    if (!dirty) return;
+    function confirmExit(event: BeforeUnloadEvent) {
+      event.preventDefault();
+      event.returnValue = true;
+    }
+    window.addEventListener('beforeunload', confirmExit);
+    return () => window.removeEventListener('beforeunload', confirmExit);
+  }, [dirty]);
+
+  async function saveSettings(
+    next: LcuSettings,
+    target: 'auto-accept' | 'lockfile',
+  ) {
+    setFeedback({ target, tone: 'info', message: '保存中…' });
     setSaving(true);
     try {
       await setLcuSettings(next);
       setSettings(next);
+      setFeedback({
+        target,
+        tone: 'success',
+        message:
+          target === 'auto-accept'
+            ? next.autoAccept
+              ? '自動承諾をオンにしました。'
+              : '自動承諾をオフにしました。'
+            : 'lockfile の設定を保存しました。',
+      });
     } catch (cause) {
-      setError(String(cause));
+      setFeedback({ target, tone: 'danger', message: String(cause) });
     } finally {
       setSaving(false);
     }
   }
 
+  function toggleAutoAccept() {
+    if (settings && !saving) {
+      return saveSettings(
+        { ...settings, autoAccept: !settings.autoAccept },
+        'auto-accept',
+      );
+    }
+  }
+
+  return {
+    snapshot,
+    settings,
+    path,
+    dirty,
+    setPath,
+    saving,
+    feedback,
+    initializationFailed,
+    saveSettings,
+    toggleAutoAccept,
+  };
+}
+
+export type Lcu = ReturnType<typeof useLcu>;
+
+export function gameflowLabel(gameflow: string | null | undefined) {
+  return gameflow ? (gameflowLabels.get(gameflow) ?? gameflow) : '—';
+}
+
+function connectionLabel(lcu: Lcu) {
+  switch (lcu.snapshot?.connection) {
+    case 'connected':
+      return '接続済み';
+    case 'connecting':
+      return '接続中…';
+    case 'disconnected':
+      return '未接続';
+    default:
+      return !isTauri() || lcu.initializationFailed
+        ? '利用不可'
+        : '読み込み中…';
+  }
+}
+
+export function Connection({ lcu }: { lcu: Lcu }) {
+  return (
+    <span className="connection">
+      <span
+        className="status-dot"
+        data-connected={lcu.snapshot?.connection === 'connected'}
+        aria-hidden="true"
+      />
+      {connectionLabel(lcu)}
+    </span>
+  );
+}
+
+export function Feedback({ feedback }: { feedback: Lcu['feedback'] }) {
+  return (
+    <p
+      className="feedback"
+      role="status"
+      data-error={feedback?.tone === 'danger'}
+    >
+      {feedback?.message}
+    </p>
+  );
+}
+
+export function AutoAccept({ lcu }: { lcu: Lcu }) {
+  return (
+    <>
+      <label className="setting-row">
+        <span>
+          <span className="field-label">マッチを自動承諾</span>
+          <span className="supporting" id="auto-accept-help">
+            マッチ成立時に自動で承諾します。
+          </span>
+        </span>
+        <input
+          className="switch"
+          type="checkbox"
+          role="switch"
+          name="auto-accept"
+          aria-label="マッチを自動承諾"
+          aria-describedby="auto-accept-help"
+          checked={lcu.settings?.autoAccept ?? false}
+          disabled={!lcu.settings || lcu.saving}
+          onChange={() => void lcu.toggleAutoAccept()}
+        />
+      </label>
+      <Feedback
+        feedback={
+          lcu.feedback?.target === 'auto-accept' ? lcu.feedback : undefined
+        }
+      />
+    </>
+  );
+}
+
+export function ClientSettings({ lcu }: { lcu: Lcu }) {
+  const { settings, path, dirty, setPath, saving, feedback, saveSettings } =
+    lcu;
   const lockfilePath = path.trim() || null;
-  const draft = snapshot?.champSelect;
 
   return (
-    <section className="lcu-panel" aria-labelledby="lcu-heading">
-      <h2 id="lcu-heading">League of Legends</h2>
-      <div className="lcu-status" role="status">
-        <p>
-          LCU 接続 ·
-          {snapshot ? connectionMessages[snapshot.connection] : '読み込み中'}
-        </p>
-        <p>ゲームフロー · {snapshot?.gameflow ?? '—'}</p>
-      </div>
-      {draft && <ChampSelectSummary draft={draft} />}
-      <label className="lcu-toggle">
-        <input
-          type="checkbox"
-          checked={settings?.autoAccept ?? false}
-          disabled={!settings || saving}
-          onChange={(event) => {
-            if (settings) {
-              void saveSettings({
-                ...settings,
-                autoAccept: event.target.checked,
-              });
-            }
-          }}
-        />
-        マッチを自動承諾
-      </label>
+    <>
       <form
-        className="lcu-form"
+        className="setting-row"
         onSubmit={(event) => {
           event.preventDefault();
-          if (settings && !saving && lockfilePath !== settings.lockfilePath) {
-            void saveSettings({ ...settings, lockfilePath });
+          if (settings && !saving && dirty) {
+            void saveSettings({ ...settings, lockfilePath }, 'lockfile');
           }
         }}
       >
-        <label htmlFor="lcu-lockfile">lockfile のパス（空欄で自動検出）</label>
-        <div className="lcu-path">
+        <div>
+          <label className="field-label" htmlFor="lcu-lockfile">
+            lockfile のパス
+          </label>
+          <p className="supporting" id="lockfile-help">
+            空欄の場合は自動で検出します。
+          </p>
+        </div>
+        <div className="actions">
           <input
             id="lcu-lockfile"
+            name="lockfile-path"
             type="text"
             spellCheck={false}
             autoComplete="off"
+            placeholder="自動検出"
+            aria-describedby="lockfile-help"
             value={path}
             disabled={!settings || saving}
             onChange={(event) => setPath(event.target.value)}
           />
-          <button
-            type="submit"
-            className="secondary"
-            disabled={
-              !settings || saving || lockfilePath === settings.lockfilePath
-            }
-          >
+          <button type="submit" disabled={!settings || saving || !dirty}>
             保存
           </button>
         </div>
       </form>
-      {error && (
-        <p className="error" role="alert">
-          {error}
-        </p>
-      )}
-    </section>
+      <Feedback
+        feedback={
+          feedback?.target === 'lockfile' || feedback?.target === 'connection'
+            ? feedback
+            : undefined
+        }
+      />
+    </>
   );
 }

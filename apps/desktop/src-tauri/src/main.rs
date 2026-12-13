@@ -23,6 +23,7 @@ fn main() {
             updater::set_update_channel,
             updater::check_update,
             updater::install_update,
+            overlay::overlay_running,
             overlay::start_overlay,
             lcu::lcu_snapshot,
             lcu::lcu_settings,

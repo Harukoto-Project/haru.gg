@@ -14,15 +14,15 @@
       {
         "label": "main",
         "title": "Haru.GG",
-        "width": 740,
-        "height": 680,
-        "minWidth": 380,
+        "width": 960,
+        "height": 640,
+        "minWidth": 800,
         "minHeight": 480
       }
     ],
     "security": {
-      "csp": "default-src 'self'; connect-src ipc: http://ipc.localhost",
-      "devCsp": "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; connect-src 'self' ipc: http://ipc.localhost ws://localhost:1420"
+      "csp": "default-src 'self'; connect-src ipc: http://ipc.localhost https://ddragon.leagueoflegends.com; img-src 'self' https://ddragon.leagueoflegends.com",
+      "devCsp": "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; connect-src 'self' ipc: http://ipc.localhost ws://localhost:1420 https://ddragon.leagueoflegends.com; img-src 'self' https://ddragon.leagueoflegends.com"
     }
   },
   "bundle": {
