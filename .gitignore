@@ -1,0 +1,14 @@
+/target/
+node_modules/
+dist/
+*.tsbuildinfo
+/apps/desktop/src-tauri/binaries/
+/apps/desktop/src-tauri/gen/
+/apps/desktop/src-tauri/tauri.ci.conf.json
+.env
+.env.*
+!.env.example
+*.key
+*.pem
+*.p12
+*.pfx

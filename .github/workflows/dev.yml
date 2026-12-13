@@ -1,0 +1,21 @@
+name: Dev release
+
+on:
+  push:
+    branches: [main]
+
+permissions:
+  contents: write
+
+concurrency:
+  group: windows-release-dev
+  cancel-in-progress: false
+
+jobs:
+  dev:
+    uses: ./.github/workflows/release.yml
+    with:
+      channel: dev
+    secrets:
+      TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+      TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}

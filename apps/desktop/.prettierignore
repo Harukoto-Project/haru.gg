@@ -1,0 +1,5 @@
+dist/
+pnpm-lock.yaml
+src-tauri/gen/
+src-tauri/binaries/
+src-tauri/tauri.ci.conf.json
