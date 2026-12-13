@@ -5,16 +5,9 @@ import {
   getLcuSnapshot,
   listenToLcu,
   setLcuSettings,
-  type ChampSelect,
   type LcuSettings,
   type LcuSnapshot,
 } from './lcu';
-
-const connections = {
-  disconnected: { label: '未接続', tone: 'warning' },
-  connecting: { label: '接続中…', tone: 'info' },
-  connected: { label: '接続済み', tone: 'success' },
-};
 
 const gameflowLabels: ReadonlyMap<string, string> = new Map([
   ['None', 'ロビーに参加していません'],
@@ -32,83 +25,6 @@ const gameflowLabels: ReadonlyMap<string, string> = new Map([
   ['EndOfGame', '試合結果'],
   ['TerminatedInError', '試合が中断されました'],
 ]);
-
-const draftPhases: ReadonlyMap<string, string> = new Map([
-  ['PLANNING', '準備'],
-  ['BAN_PICK', 'バン・ピック'],
-  ['FINALIZATION', '最終調整'],
-]);
-
-const positions: ReadonlyMap<string, string> = new Map([
-  ['top', 'トップ'],
-  ['jungle', 'ジャングル'],
-  ['middle', 'ミッド'],
-  ['bottom', 'ボット'],
-  ['utility', 'サポート'],
-]);
-
-const number = new Intl.NumberFormat('ja-JP');
-
-function ChampSelectSummary({ draft }: { draft: ChampSelect }) {
-  const [now, setNow] = useState(() => Date.now());
-  const { timer } = draft;
-
-  useEffect(() => {
-    if (timer.isInfinite || timer.endsAtMs === null) return;
-    const interval = window.setInterval(() => setNow(Date.now()), 250);
-    return () => window.clearInterval(interval);
-  }, [timer.endsAtMs, timer.isInfinite]);
-
-  const remainingMs =
-    timer.endsAtMs === null
-      ? timer.remainingMs
-      : Math.max(0, timer.endsAtMs - now);
-  const allies = draft.allies.filter(
-    (player) => player.pickedChampionId !== null,
-  );
-  const enemies = draft.enemies.filter(
-    (player) => player.pickedChampionId !== null,
-  );
-  const phase = draftPhases.get(timer.phase) ?? timer.phase;
-  const position = draft.assignedPosition;
-
-  return (
-    <div className="draft">
-      <dl className="draft-facts">
-        <div>
-          <dt>選択フェーズ</dt>
-          <dd>
-            <span role="status" aria-live="polite">
-              {phase}
-            </span>
-          </dd>
-        </div>
-        {position && (
-          <div>
-            <dt>担当ポジション</dt>
-            <dd>{positions.get(position) ?? position}</dd>
-          </div>
-        )}
-        <div>
-          <dt>ピック確定</dt>
-          <dd className="numeric">
-            味方 {number.format(allies.length)} / 敵{' '}
-            {number.format(enemies.length)}
-          </dd>
-        </div>
-      </dl>
-      {!timer.isInfinite && (
-        <p className="draft-time" role="timer">
-          <span>残り</span>
-          <strong className="numeric">
-            {number.format(Math.ceil(remainingMs / 1000))}
-          </strong>
-          <span>秒</span>
-        </p>
-      )}
-    </div>
-  );
-}
 
 export function useLcu() {
   const [snapshot, setSnapshot] = useState<LcuSnapshot>();
@@ -169,6 +85,18 @@ export function useLcu() {
     };
   }, []);
 
+  const dirty = !!settings && (path.trim() || null) !== settings.lockfilePath;
+
+  useEffect(() => {
+    if (!dirty) return;
+    function confirmExit(event: BeforeUnloadEvent) {
+      event.preventDefault();
+      event.returnValue = true;
+    }
+    window.addEventListener('beforeunload', confirmExit);
+    return () => window.removeEventListener('beforeunload', confirmExit);
+  }, [dirty]);
+
   async function saveSettings(
     next: LcuSettings,
     target: 'auto-accept' | 'lockfile',
@@ -195,96 +123,81 @@ export function useLcu() {
     }
   }
 
+  function toggleAutoAccept() {
+    if (settings && !saving) {
+      return saveSettings(
+        { ...settings, autoAccept: !settings.autoAccept },
+        'auto-accept',
+      );
+    }
+  }
+
   return {
     snapshot,
     settings,
     path,
+    dirty,
     setPath,
     saving,
     feedback,
     initializationFailed,
     saveSettings,
+    toggleAutoAccept,
   };
 }
 
-type Lcu = ReturnType<typeof useLcu>;
+export type Lcu = ReturnType<typeof useLcu>;
 
-function Feedback({ feedback }: { feedback: Lcu['feedback'] }) {
+export function gameflowLabel(gameflow: string | null | undefined) {
+  return gameflow ? (gameflowLabels.get(gameflow) ?? gameflow) : '—';
+}
+
+function connectionLabel(lcu: Lcu) {
+  switch (lcu.snapshot?.connection) {
+    case 'connected':
+      return '接続済み';
+    case 'connecting':
+      return '接続中…';
+    case 'disconnected':
+      return '未接続';
+    default:
+      return !isTauri() || lcu.initializationFailed
+        ? '利用不可'
+        : '読み込み中…';
+  }
+}
+
+export function Connection({ lcu }: { lcu: Lcu }) {
+  return (
+    <span className="connection">
+      <span
+        className="status-dot"
+        data-connected={lcu.snapshot?.connection === 'connected'}
+        aria-hidden="true"
+      />
+      {connectionLabel(lcu)}
+    </span>
+  );
+}
+
+export function Feedback({ feedback }: { feedback: Lcu['feedback'] }) {
   return (
     <p
       className="feedback"
       role="status"
-      aria-live="polite"
-      data-tone={feedback?.tone}
+      data-error={feedback?.tone === 'danger'}
     >
       {feedback?.message}
     </p>
   );
 }
 
-export function ClientStatus({
-  snapshot,
-  unavailable,
-}: {
-  snapshot: LcuSnapshot | undefined;
-  unavailable: boolean;
-}) {
-  const browser = !isTauri();
-  const connection = snapshot
-    ? connections[snapshot.connection]
-    : {
-        label: browser || unavailable ? '利用不可' : '読み込み中…',
-        tone: browser || unavailable ? undefined : 'info',
-      };
-  const gameflow = snapshot?.gameflow;
-  const starting = snapshot?.connection === 'disconnected' && !gameflow;
-  let phase = '進行状況を取得できません';
-  if (gameflow) {
-    phase = gameflowLabels.get(gameflow) ?? gameflow;
-  } else if (starting) {
-    phase = 'クライアントの起動を待っています';
-  } else if (snapshot?.connection === 'connecting') {
-    phase = 'クライアントに接続しています';
-  } else if (!snapshot && !browser && !unavailable) {
-    phase = '進行状況を読み込み中…';
-  }
-
-  return (
-    <section aria-labelledby="match-heading">
-      <h2 id="match-heading">ゲームの進行状況</h2>
-      <div className="panel match-panel">
-        <div className="match-overview" role="status" aria-live="polite">
-          <div className="stack-small">
-            <p className="match-phase">{phase}</p>
-            {starting && (
-              <p className="supporting">
-                League of Legends を起動すると自動で接続します。
-              </p>
-            )}
-          </div>
-          <p className="connection" data-tone={connection.tone}>
-            <span className="status-dot" aria-hidden="true" />
-            <span>LCU {connection.label}</span>
-          </p>
-        </div>
-        {snapshot?.champSelect && (
-          <ChampSelectSummary draft={snapshot.champSelect} />
-        )}
-      </div>
-    </section>
-  );
-}
-
 export function AutoAccept({ lcu }: { lcu: Lcu }) {
-  const { settings, saving, feedback, saveSettings } = lcu;
-
   return (
-    <div className="toggle-row">
-      <label className="setting-row toggle-label">
-        <span className="stack-small">
-          <span className="field-label" id="auto-accept-label">
-            マッチを自動承諾
-          </span>
+    <>
+      <label className="setting-row">
+        <span>
+          <span className="field-label">マッチを自動承諾</span>
           <span className="supporting" id="auto-accept-help">
             マッチ成立時に自動で承諾します。
           </span>
@@ -294,86 +207,71 @@ export function AutoAccept({ lcu }: { lcu: Lcu }) {
           type="checkbox"
           role="switch"
           name="auto-accept"
-          aria-labelledby="auto-accept-label"
+          aria-label="マッチを自動承諾"
           aria-describedby="auto-accept-help"
-          checked={settings?.autoAccept ?? false}
-          disabled={!settings || saving}
-          onChange={(event) => {
-            if (settings) {
-              void saveSettings(
-                { ...settings, autoAccept: event.target.checked },
-                'auto-accept',
-              );
-            }
-          }}
+          checked={lcu.settings?.autoAccept ?? false}
+          disabled={!lcu.settings || lcu.saving}
+          onChange={() => void lcu.toggleAutoAccept()}
         />
       </label>
       <Feedback
         feedback={
-          feedback?.target === 'auto-accept' ||
-          feedback?.target === 'connection'
-            ? feedback
-            : undefined
+          lcu.feedback?.target === 'auto-accept' ? lcu.feedback : undefined
         }
       />
-    </div>
+    </>
   );
 }
 
 export function ClientSettings({ lcu }: { lcu: Lcu }) {
-  const { settings, path, setPath, saving, feedback, saveSettings } = lcu;
+  const { settings, path, dirty, setPath, saving, feedback, saveSettings } =
+    lcu;
   const lockfilePath = path.trim() || null;
 
   return (
-    <section aria-labelledby="client-settings">
-      <h2 id="client-settings">クライアント接続</h2>
+    <>
       <form
-        className="panel field-form"
+        className="setting-row"
         onSubmit={(event) => {
           event.preventDefault();
-          if (settings && !saving && lockfilePath !== settings.lockfilePath) {
+          if (settings && !saving && dirty) {
             void saveSettings({ ...settings, lockfilePath }, 'lockfile');
           }
         }}
       >
-        <div className="stack-small">
+        <div>
           <label className="field-label" htmlFor="lcu-lockfile">
             lockfile のパス
           </label>
           <p className="supporting" id="lockfile-help">
-            空欄にすると自動で検出します。手動で指定する場合は、lockfile
-            までのパスを入力してください。
+            空欄の場合は自動で検出します。
           </p>
         </div>
-        <div className="field-actions">
+        <div className="actions">
           <input
             id="lcu-lockfile"
             name="lockfile-path"
             type="text"
             spellCheck={false}
             autoComplete="off"
+            placeholder="自動検出"
             aria-describedby="lockfile-help"
             value={path}
             disabled={!settings || saving}
             onChange={(event) => setPath(event.target.value)}
           />
-          <button
-            type="submit"
-            disabled={
-              !settings || saving || lockfilePath === settings.lockfilePath
-            }
-          >
+          <button type="submit" disabled={!settings || saving || !dirty}>
             保存
           </button>
         </div>
-        <Feedback
-          feedback={
-            feedback?.target === 'lockfile' || feedback?.target === 'connection'
-              ? feedback
-              : undefined
-          }
-        />
       </form>
-    </section>
+      <Feedback
+        feedback={
+          feedback?.target === 'lockfile' || feedback?.target === 'connection'
+            ? feedback
+            : undefined
+        }
+      />
+    </>
   );
 }

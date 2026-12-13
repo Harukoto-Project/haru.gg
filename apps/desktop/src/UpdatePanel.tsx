@@ -43,13 +43,8 @@ const downloadedBytes = new Intl.NumberFormat('ja-JP', {
   unit: 'byte',
 });
 
-export function UpdatePanel({
-  version,
-  onVersion,
-}: {
-  version: string;
-  onVersion: (value: string) => void;
-}) {
+export function useUpdater() {
+  const [version, setVersion] = useState('');
   const [settings, setSettings] = useState<UpdateSettings>();
   const [available, setAvailable] = useState<string | null>(null);
   const [status, setStatus] = useState<Status>(() =>
@@ -58,6 +53,10 @@ export function UpdatePanel({
   const [error, setError] = useState('');
   const [progress, setProgress] = useState<DownloadProgress>();
   const busy = ['loading', 'saving', 'checking', 'installing'].includes(status);
+
+  const canCheck = !!settings?.enabled && !busy && status !== 'ready';
+  const canChange = !!settings && !busy && status !== 'ready';
+  const canInstall = canCheck && !!available;
 
   function showError(cause: unknown) {
     setError(String(cause));
@@ -90,7 +89,7 @@ export function UpdatePanel({
         ]);
         if (!active) return;
 
-        onVersion(currentVersion);
+        setVersion(currentVersion);
         setSettings(storedSettings);
         if (!storedSettings.enabled) {
           setStatus('disabled');
@@ -112,10 +111,10 @@ export function UpdatePanel({
     return () => {
       active = false;
     };
-  }, [onVersion]);
+  }, []);
 
   async function changeChannel(channel: UpdateChannel) {
-    if (!settings || settings.channel === channel) return;
+    if (!settings || !canChange || settings.channel === channel) return;
 
     setError('');
     setStatus('saving');
@@ -133,6 +132,7 @@ export function UpdatePanel({
   }
 
   async function applyUpdate() {
+    if (!canInstall) return;
     setError('');
     setProgress(undefined);
     setStatus('installing');
@@ -145,6 +145,7 @@ export function UpdatePanel({
   }
 
   async function restart() {
+    if (status !== 'ready') return;
     setError('');
     try {
       await relaunch();
@@ -153,134 +154,137 @@ export function UpdatePanel({
     }
   }
 
+  const progressText = progress?.total
+    ? percent.format(Math.min(1, progress.downloaded / progress.total))
+    : progress
+      ? downloadedBytes.format(progress.downloaded)
+      : '開始中…';
+  const statusText =
+    status === 'installing' && settings?.installerExitsApp
+      ? 'ダウンロード後にインストーラーを起動し、Haru.GG を終了します。'
+      : messages[status];
+
+  return {
+    version,
+    settings,
+    available,
+    status,
+    statusText,
+    error,
+    progress,
+    progressText,
+    canChange,
+    canCheck,
+    canInstall,
+    changeChannel,
+    applyUpdate,
+    restart,
+    check: () => (canCheck ? refreshUpdate() : undefined),
+  };
+}
+
+export function UpdatePanel({
+  update,
+}: {
+  update: ReturnType<typeof useUpdater>;
+}) {
   return (
-    <section aria-labelledby="updates">
-      <h2 id="updates">アプリの更新</h2>
-      <div className="panel divided">
-        <div className="setting-row">
-          <div className="stack-small">
-            <label className="field-label" htmlFor="update-channel">
-              配信チャンネル
-            </label>
-            <p className="supporting">受け取るアップデートの種類を選びます。</p>
-          </div>
-          <select
-            id="update-channel"
-            name="update-channel"
-            value={settings?.channel ?? ''}
-            disabled={!settings || busy || status === 'ready'}
-            onChange={(event) => {
-              const channel =
-                event.target.value === 'stable' ? 'stable' : 'dev';
-              void changeChannel(channel);
-            }}
-          >
-            {!settings && <option value="">未取得</option>}
-            <option value="dev">Dev（開発版）</option>
-            <option value="stable">Stable（正式版）</option>
-          </select>
+    <>
+      <div className="setting-row">
+        <div>
+          <label className="field-label" htmlFor="update-channel">
+            配信チャンネル
+          </label>
+          <p className="supporting" id="channel-help">
+            受け取る更新の種類を選びます。
+          </p>
         </div>
-        <div className="update-details">
-          <div className="setting-row update-row">
-            <div className="stack-small">
-              {version && (
-                <p className="version-line field-label">
-                  現在のバージョン
-                  <bdi className="version" translate="no">
-                    v{version}
-                  </bdi>
-                </p>
-              )}
-              <p
-                className="supporting version-line"
-                role="status"
-                aria-live="polite"
-                data-tone={
-                  status === 'ready'
-                    ? 'success'
-                    : status === 'available'
-                      ? 'info'
-                      : undefined
-                }
+        <select
+          id="update-channel"
+          name="update-channel"
+          aria-describedby="channel-help"
+          value={update.settings?.channel ?? ''}
+          disabled={!update.canChange}
+          onChange={(event) =>
+            void update.changeChannel(
+              event.target.value === 'stable' ? 'stable' : 'dev',
+            )
+          }
+        >
+          {!update.settings && <option value="">未取得</option>}
+          <option value="dev">Dev（開発版）</option>
+          <option value="stable">Stable（正式版）</option>
+        </select>
+      </div>
+      <div className="setting-row">
+        <div>
+          <p className="field-label">
+            バージョン{' '}
+            {update.version && (
+              <bdi className="numeric" translate="no">
+                v{update.version}
+              </bdi>
+            )}
+          </p>
+          <p className="supporting" role="status">
+            {update.statusText}
+            {update.available && update.status !== 'ready' && (
+              <>
+                {' '}
+                <bdi className="numeric" translate="no">
+                  v{update.available}
+                </bdi>
+              </>
+            )}
+          </p>
+        </div>
+        <div className="actions update-actions">
+          {update.status === 'ready' ? (
+            <button
+              type="button"
+              className="primary"
+              onClick={() => void update.restart()}
+            >
+              再起動
+            </button>
+          ) : (
+            <>
+              <button
+                type="button"
+                disabled={!update.canCheck}
+                onClick={() => void update.check()}
               >
-                {status === 'installing' && settings?.installerExitsApp ? (
-                  'ダウンロード後にインストーラーを起動し、Haru.GG を終了します。'
-                ) : (
-                  <span>{messages[status]}</span>
-                )}
-                {available && status !== 'ready' && (
-                  <bdi className="version" translate="no">
-                    v{available}
-                  </bdi>
-                )}
-              </p>
-            </div>
-            <div className="actions">
-              {status === 'ready' ? (
+                更新を確認
+              </button>
+              {update.available && (
                 <button
                   type="button"
                   className="primary"
-                  onClick={() => void restart()}
+                  disabled={!update.canInstall}
+                  onClick={() => void update.applyUpdate()}
                 >
-                  再起動
+                  ダウンロードしてインストール
                 </button>
-              ) : (
-                <>
-                  <button
-                    type="button"
-                    disabled={!settings?.enabled || busy}
-                    onClick={() => void refreshUpdate()}
-                  >
-                    更新を確認
-                  </button>
-                  {available && (
-                    <button
-                      type="button"
-                      className="primary"
-                      disabled={busy}
-                      onClick={() => void applyUpdate()}
-                    >
-                      ダウンロードしてインストール
-                    </button>
-                  )}
-                </>
               )}
-            </div>
-          </div>
-          {status === 'installing' && (
-            <div className="download-progress">
-              {progress?.total ? (
-                <>
-                  <progress
-                    aria-label="ダウンロード進捗"
-                    max={progress.total}
-                    value={progress.downloaded}
-                  />
-                  <span className="numeric" aria-hidden="true">
-                    {percent.format(
-                      Math.min(1, progress.downloaded / progress.total),
-                    )}
-                  </span>
-                </>
-              ) : (
-                <>
-                  <progress aria-label="ダウンロード進捗" />
-                  <p className="supporting numeric">
-                    {progress
-                      ? downloadedBytes.format(progress.downloaded)
-                      : 'ダウンロードを開始中…'}
-                  </p>
-                </>
-              )}
-            </div>
-          )}
-          {error && (
-            <p className="feedback" role="alert" data-tone="danger">
-              {error}
-            </p>
+            </>
           )}
         </div>
       </div>
-    </section>
+      {update.status === 'installing' && (
+        <div className="download-progress">
+          <progress
+            aria-label="ダウンロード進捗"
+            max={update.progress?.total ?? undefined}
+            value={
+              update.progress?.total ? update.progress.downloaded : undefined
+            }
+          />
+          <span className="numeric">{update.progressText}</span>
+        </div>
+      )}
+      <p className="feedback" role="status" data-error="true">
+        {update.error}
+      </p>
+    </>
   );
 }

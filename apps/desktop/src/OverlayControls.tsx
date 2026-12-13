@@ -1,12 +1,14 @@
 import { invoke, isTauri } from '@tauri-apps/api/core';
 import { useState } from 'react';
 
-export function OverlayControls() {
+export function useOverlay() {
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState('');
   const [error, setError] = useState('');
+  const disabled = !isTauri() || busy;
 
-  async function controlOverlay(action: 'start' | 'stop') {
+  async function control(action: 'start' | 'stop') {
+    if (disabled) return;
     setBusy(true);
     setMessage(action === 'start' ? '起動中…' : '停止中…');
     setError('');
@@ -21,43 +23,42 @@ export function OverlayControls() {
     }
   }
 
-  const disabled = !isTauri() || busy;
+  return { control, disabled, message, error };
+}
 
+export function OverlayControls({
+  overlay,
+}: {
+  overlay: ReturnType<typeof useOverlay>;
+}) {
+  const { disabled, control, message, error } = overlay;
   return (
-    <div className="setting-row">
-      <div className="stack-small">
-        <h3 className="field-label">オーバーレイ</h3>
-        <p className="supporting">ゲーム画面に重ねて表示します。</p>
-        <p
-          className="supporting feedback"
-          data-tone="info"
-          role="status"
-          aria-live="polite"
-        >
-          {message}
-        </p>
-        {error && (
-          <p className="feedback" data-tone="danger" role="alert">
-            {error}
-          </p>
-        )}
+    <>
+      <div className="setting-row">
+        <div>
+          <p className="field-label">オーバーレイ</p>
+          <p className="supporting">ゲーム画面に重ねて表示します。</p>
+        </div>
+        <div className="actions" role="group" aria-label="オーバーレイ操作">
+          <button
+            type="button"
+            disabled={disabled}
+            onClick={() => void control('start')}
+          >
+            起動
+          </button>
+          <button
+            type="button"
+            disabled={disabled}
+            onClick={() => void control('stop')}
+          >
+            停止
+          </button>
+        </div>
       </div>
-      <div className="actions" role="group" aria-label="オーバーレイ操作">
-        <button
-          type="button"
-          disabled={disabled}
-          onClick={() => void controlOverlay('start')}
-        >
-          起動
-        </button>
-        <button
-          type="button"
-          disabled={disabled}
-          onClick={() => void controlOverlay('stop')}
-        >
-          停止
-        </button>
-      </div>
-    </div>
+      <p className="feedback" role="status" data-error={!!error}>
+        {error || message}
+      </p>
+    </>
   );
 }
